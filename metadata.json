@@ -1,0 +1,6 @@
+{
+  "name": "MediGuard AI",
+  "description": "Every Prescription. Every Medicine. A Safer Tomorrow. AI-powered medication intelligence, prescription verification, drug interaction checking, bilingual explanations, and clinical safety platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
