@@ -5,12 +5,24 @@ import type { AppLanguage, UserProfile, UserRole } from '../shared/types.ts';
 
 interface SettingsViewProps {
   user: UserProfile;
+  demoPerspective: UserRole;
+  onDemoPerspectiveChange: (role: UserRole) => void;
   onUserUpdated: (user: UserProfile) => void;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ user, onUserUpdated }) => {
+const ROLE_LABELS: Record<UserRole, string> = {
+  patient: 'Patient / Caregiver',
+  doctor: 'Doctor',
+  pharmacist: 'Pharmacist',
+};
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  user,
+  demoPerspective,
+  onDemoPerspectiveChange,
+  onUserUpdated,
+}) => {
   const [fullName, setFullName] = useState(user.fullName);
-  const [role, setRole] = useState<UserRole>(user.role);
   const [preferredLanguage, setPreferredLanguage] = useState<AppLanguage>(user.preferredLanguage);
   const [saving, setSaving] = useState(false);
   const [seeding, setSeeding] = useState(false);
@@ -27,12 +39,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onUserUpdated 
     try {
       const res = await authFetch('/api/me', {
         method: 'PATCH',
-        body: JSON.stringify({ fullName, role, preferredLanguage }),
+        body: JSON.stringify({ fullName, preferredLanguage }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not save settings.');
       onUserUpdated(data.user);
-      setMessage('Profile and role preferences saved.');
+      setMessage('Profile and language preferences saved.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Save failed.');
     } finally {
@@ -119,16 +131,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ user, onUserUpdated 
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Workspace Role</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">
+              Account Role (Server-Managed)
+            </label>
+            <input
+              type="text"
+              value={ROLE_LABELS[user.role]}
+              disabled
+              className="w-full px-3.5 py-2.5 text-sm border border-slate-200 bg-slate-50 text-slate-600 rounded-lg"
+            />
+            <p className="text-[11px] text-slate-500 mt-1">
+              Verified account roles are assigned server-side and cannot be changed here.
+            </p>
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-medium text-slate-600 mb-1">
+              Demo Perspective (Display Only)
+            </label>
             <select
-              value={role}
-              onChange={(e) => setRole(e.target.value as UserRole)}
-              className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
+              value={demoPerspective}
+              onChange={(e) => {
+                onDemoPerspectiveChange(e.target.value as UserRole);
+                setMessage('Display-only demo perspective updated on this device.');
+              }}
+              className="w-full sm:max-w-xs px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
             >
               <option value="patient">Patient / Caregiver</option>
               <option value="doctor">Doctor</option>
               <option value="pharmacist">Pharmacist</option>
             </select>
+            <p className="text-[11px] text-slate-500 mt-1">
+              Stored locally for walkthrough previews only. Never changes your real account role or
+              grants clinician review permissions.
+            </p>
           </div>
           <div className="sm:col-span-2">
             <label className="block text-xs font-medium text-slate-600 mb-1">

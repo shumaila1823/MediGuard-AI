@@ -4,18 +4,24 @@ import {
   CheckCircle2,
   ExternalLink,
   Loader2,
+  Lock,
   Save,
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
-import type { PrescriptionRecord, ReviewStatus, UserProfile } from '../shared/types.ts';
+import type { PrescriptionRecord, ReviewStatus, UserProfile, UserRole } from '../shared/types.ts';
 
 const CLINICIAN_IMG = '/src/assets/images/avatar_clinician_review_1798188070764.jpg';
 
 interface ClinicianDashboardProps {
   user: UserProfile;
+  demoPerspective?: UserRole;
 }
 
-export const ClinicianDashboard: React.FC<ClinicianDashboardProps> = ({ user }) => {
+export const ClinicianDashboard: React.FC<ClinicianDashboardProps> = ({
+  user,
+  demoPerspective,
+}) => {
+  const canReviewFlags = user.role === 'doctor' || user.role === 'pharmacist';
   const [prescriptions, setPrescriptions] = useState<PrescriptionRecord[]>([]);
   const [filter, setFilter] = useState<'all' | ReviewStatus>('all');
   const [notesDraft, setNotesDraft] = useState<Record<number, string>>({});
@@ -52,8 +58,13 @@ export const ClinicianDashboard: React.FC<ClinicianDashboardProps> = ({ user }) 
   }, []);
 
   const submitReview = async (flagId: number, status: ReviewStatus) => {
+    if (!canReviewFlags) {
+      setError('Read-only access: only verified doctor or pharmacist accounts may review flags.');
+      return;
+    }
     setSavingFlagId(flagId);
     setToast('');
+    setError('');
     try {
       const res = await authFetch(`/api/flags/${flagId}/review`, {
         method: 'PATCH',
@@ -62,7 +73,8 @@ export const ClinicianDashboard: React.FC<ClinicianDashboardProps> = ({ user }) 
           reviewerNote: notesDraft[flagId] || '',
         }),
       });
-      if (!res.ok) throw new Error('Could not save review update.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not save review update.');
       setToast(`Marked as ${status}. Review note recorded.`);
       await loadQueue();
     } catch (err) {
@@ -102,6 +114,12 @@ export const ClinicianDashboard: React.FC<ClinicianDashboardProps> = ({ user }) 
             <p className="text-xs text-slate-600 mt-0.5">
               Signed in as <strong className="text-[#0B1221]">{user.fullName || user.email}</strong>{' '}
               · Role: <span className="capitalize">{user.role}</span>
+              {demoPerspective && demoPerspective !== user.role && (
+                <>
+                  {' '}
+                  · Demo view: <span className="capitalize">{demoPerspective}</span> (display only)
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -122,6 +140,17 @@ export const ClinicianDashboard: React.FC<ClinicianDashboardProps> = ({ user }) 
           ))}
         </div>
       </section>
+
+      {!canReviewFlags && (
+        <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 flex items-center gap-2">
+          <Lock className="w-4 h-4 text-slate-500 shrink-0" />
+          <span>
+            <strong className="text-[#0B1221]">Read-only access.</strong> Only verified doctor or
+            pharmacist accounts can submit clinical flag reviews. Display-only demo perspectives do
+            not grant review permissions.
+          </span>
+        </div>
+      )}
 
       {error && (
         <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-sm text-red-700">
@@ -220,47 +249,75 @@ export const ClinicianDashboard: React.FC<ClinicianDashboardProps> = ({ user }) 
                 )}
               </div>
 
-              {/* Clinical Review Note Editor */}
+              {/* Clinical Review Note Editor / Read-Only View */}
               <div className="pt-4 border-t border-slate-100 space-y-3">
                 <label className="block text-xs font-medium text-slate-600">
                   Professional Review Note
                 </label>
-                <textarea
-                  rows={2}
-                  value={notesDraft[flag.id] ?? ''}
-                  onChange={(e) =>
-                    setNotesDraft((prev) => ({ ...prev, [flag.id]: e.target.value }))
-                  }
-                  placeholder="Document counseling action, prescriber follow-up, or verification outcome..."
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
-                />
+                {canReviewFlags ? (
+                  <textarea
+                    rows={2}
+                    value={notesDraft[flag.id] ?? ''}
+                    onChange={(e) =>
+                      setNotesDraft((prev) => ({ ...prev, [flag.id]: e.target.value }))
+                    }
+                    placeholder="Document counseling action, prescriber follow-up, or verification outcome..."
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
+                  />
+                ) : (
+                  <div className="w-full px-3 py-2 text-sm border border-slate-200 bg-slate-50 text-slate-600 rounded-lg min-h-[56px]">
+                    {flag.reviewerNote || 'No professional review note recorded yet.'}
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <span className="text-[11px] text-slate-400">
                     {flag.reviewedAt
                       ? `Last updated by ${flag.reviewedByEmail} on ${new Date(flag.reviewedAt).toLocaleString()}`
                       : 'Awaiting professional review'}
                   </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => submitReview(flag.id, 'unresolved')}
-                      disabled={savingFlagId === flag.id}
-                      className="px-3.5 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer"
-                    >
-                      Mark Unresolved
-                    </button>
-                    <button
-                      onClick={() => submitReview(flag.id, 'reviewed')}
-                      disabled={savingFlagId === flag.id}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0D9488] hover:bg-[#0F766E] rounded-lg cursor-pointer"
-                    >
-                      {savingFlagId === flag.id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Save className="w-3.5 h-3.5" />
-                      )}
-                      Mark Reviewed
-                    </button>
-                  </div>
+                  {canReviewFlags ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => submitReview(flag.id, 'unresolved')}
+                        disabled={savingFlagId === flag.id}
+                        className="px-3.5 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer"
+                      >
+                        Mark Unresolved
+                      </button>
+                      <button
+                        onClick={() => submitReview(flag.id, 'reviewed')}
+                        disabled={savingFlagId === flag.id}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0D9488] hover:bg-[#0F766E] rounded-lg cursor-pointer"
+                      >
+                        {savingFlagId === flag.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Save className="w-3.5 h-3.5" />
+                        )}
+                        Mark Reviewed
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled
+                        title="Only verified doctor or pharmacist accounts may review flags"
+                        className="px-3.5 py-2 text-xs font-semibold text-slate-400 bg-slate-100 rounded-lg cursor-not-allowed"
+                      >
+                        Mark Unresolved
+                      </button>
+                      <button
+                        type="button"
+                        disabled
+                        title="Only verified doctor or pharmacist accounts may review flags"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-400 bg-slate-100 rounded-lg cursor-not-allowed"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        Mark Reviewed
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </article>

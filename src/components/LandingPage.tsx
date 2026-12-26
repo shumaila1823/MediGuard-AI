@@ -133,8 +133,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {/* Full-width 4-column summary strip below hero split */}
         <div className="mt-12 pt-8 border-t border-slate-200 grid grid-cols-2 lg:grid-cols-4 gap-8">
           <div>
-            <p className="font-display text-2xl font-bold text-[#0B1221] tabular-nums">100%</p>
-            <p className="text-sm text-slate-600 mt-1">Deterministic rule-based safety checks</p>
+            <p className="font-display text-2xl font-bold text-[#0B1221] tabular-nums">Rule-Based</p>
+            <p className="text-sm text-slate-600 mt-1">18 core drugs · 15 curated interaction rules</p>
           </div>
           <div>
             <p className="font-display text-2xl font-bold text-[#0B1221] tabular-nums">2 Languages</p>
@@ -283,7 +283,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </h3>
                   <p className="text-sm text-slate-600 mt-0.5">
                     Clinicians inspect source references, record review notes, and mark safety flags
-                    as reviewed or unresolved with audit timestamps.
+                    as reviewed or unresolved with latest reviewer notes and timestamp.
                   </p>
                 </div>
               </div>

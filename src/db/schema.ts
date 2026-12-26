@@ -1,11 +1,13 @@
 import {
   boolean,
+  index,
   integer,
   jsonb,
   pgTable,
   serial,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
@@ -35,7 +37,9 @@ export const prescriptions = pgTable('prescriptions', {
   rawSummary: text('raw_summary').notNull().default(''),
   isDemo: boolean('is_demo').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('prescriptions_user_created_at_idx').on(table.userId, table.createdAt),
+]);
 
 export const medications = pgTable('medications', {
   id: serial('id').primaryKey(),
@@ -61,7 +65,10 @@ export const medications = pgTable('medications', {
   userConfirmed: boolean('user_confirmed').notNull().default(false),
   sourceRef: text('source_ref').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('medications_prescription_id_idx').on(table.prescriptionId),
+  index('medications_user_id_idx').on(table.userId),
+]);
 
 export const safetyFlags = pgTable('safety_flags', {
   id: serial('id').primaryKey(),
@@ -85,7 +92,10 @@ export const safetyFlags = pgTable('safety_flags', {
   reviewedByEmail: text('reviewed_by_email').notNull().default(''),
   reviewedAt: timestamp('reviewed_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('safety_flags_prescription_id_idx').on(table.prescriptionId),
+  index('safety_flags_user_id_idx').on(table.userId),
+]);
 
 export const schedules = pgTable('schedules', {
   id: serial('id').primaryKey(),
@@ -102,7 +112,10 @@ export const schedules = pgTable('schedules', {
   instructions: text('instructions').notNull().default(''),
   active: boolean('active').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('schedules_user_id_idx').on(table.userId),
+  index('schedules_medication_id_idx').on(table.medicationId),
+]);
 
 export const doseLogs = pgTable('dose_logs', {
   id: serial('id').primaryKey(),
@@ -115,7 +128,10 @@ export const doseLogs = pgTable('dose_logs', {
   logDate: text('log_date').notNull(), // YYYY-MM-DD
   status: text('status').notNull().default('pending'), // 'taken' | 'skipped' | 'pending'
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+}, (table) => [
+  uniqueIndex('dose_logs_schedule_user_date_uidx').on(table.scheduleId, table.userId, table.logDate),
+  index('dose_logs_user_log_date_idx').on(table.userId, table.logDate),
+]);
 
 export const safetyReports = pgTable('safety_reports', {
   id: serial('id').primaryKey(),
@@ -132,7 +148,10 @@ export const safetyReports = pgTable('safety_reports', {
   reviewStatus: text('review_status').notNull().default('pending'),
   snapshotJson: jsonb('snapshot_json').$type<Record<string, unknown>>().notNull().default({}),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('safety_reports_user_created_at_idx').on(table.userId, table.createdAt),
+  index('safety_reports_prescription_id_idx').on(table.prescriptionId),
+]);
 
 export const explanationHistory = pgTable('explanation_history', {
   id: serial('id').primaryKey(),
@@ -148,7 +167,9 @@ export const explanationHistory = pgTable('explanation_history', {
   storage: text('storage').notNull(),
   sources: jsonb('sources').$type<Array<{ name: string; url: string; note: string }>>().notNull().default([]),
   createdAt: timestamp('created_at').defaultNow().notNull(),
-});
+}, (table) => [
+  index('explanation_history_user_created_at_idx').on(table.userId, table.createdAt),
+]);
 
 export const drugReference = pgTable('drug_reference', {
   id: serial('id').primaryKey(),

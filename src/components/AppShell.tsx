@@ -15,11 +15,12 @@ import {
   X,
   Home,
 } from 'lucide-react';
-import type { PageRoute, UserProfile } from '../shared/types.ts';
+import type { PageRoute, UserProfile, UserRole } from '../shared/types.ts';
 
 interface AppShellProps {
   currentPage: PageRoute;
   user: UserProfile | null;
+  demoPerspective?: UserRole;
   onNavigate: (page: PageRoute) => void;
   onSignOut: () => void;
   children: React.ReactNode;
@@ -74,6 +75,7 @@ const PAGE_TITLES: Record<PageRoute, string> = {
 export const AppShell: React.FC<AppShellProps> = ({
   currentPage,
   user,
+  demoPerspective,
   onNavigate,
   onSignOut,
   children,
@@ -150,6 +152,11 @@ export const AppShell: React.FC<AppShellProps> = ({
                 {user.fullName || user.email}
               </p>
               <p className="text-[11px] text-teal-300 capitalize">{user.role}</p>
+              {demoPerspective && demoPerspective !== user.role && (
+                <p className="text-[10px] text-slate-400 capitalize truncate">
+                  Demo view: {demoPerspective} (display only)
+                </p>
+              )}
             </div>
             <button
               onClick={onSignOut}

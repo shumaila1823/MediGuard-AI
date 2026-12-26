@@ -76,23 +76,51 @@ export function downloadSafetyReportPdf(report: SafetyReportRecord): void {
 
   // Summary Disclaimer Box
   doc.setFillColor(241, 245, 249);
-  doc.roundedRect(margin, y, contentWidth, 42, 4, 4, 'F');
+  doc.roundedRect(margin, y, contentWidth, 56, 4, 4, 'F');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
-  doc.text('Decision-Support Notice:', margin + 12, y + 16);
+  doc.text('Decision-Support & Coverage Limitation Notice:', margin + 12, y + 15);
   doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
   doc.setTextColor(51, 65, 85);
   doc.text(
-    'This report supports informed conversations with licensed clinicians. Never start, stop, or alter any medication without professional approval.',
+    'Screening uses an 18-core-drug / 15-curated-interaction-rule registry paired with RxNorm name lookup. Medicine identification does NOT guarantee interaction screening, and absence of a flagged rule never proves safety. Never start, stop, or alter any medication without licensed clinician approval.',
     margin + 12,
-    y + 30,
+    y + 28,
     { maxWidth: contentWidth - 24 },
   );
-  y += 60;
+  y += 72;
 
   // Identified Medicines
   const medicines = Array.isArray(snap.medicines) ? snap.medicines : [];
+  type MedCoverageKind =
+    | 'uncertain_ocr'
+    | 'unmatched'
+    | 'partial_combo'
+    | 'rxnorm_only'
+    | 'legacy_unconfirmed'
+    | 'curated';
+  const classifyMed = (med: NonNullable<typeof snap.medicines>[number]): MedCoverageKind => {
+    if (med.ocrUncertain) return 'uncertain_ocr';
+    if (!med.rxCui) return 'unmatched';
+    if (med.ingredientCoverageStatus === 'partial') return 'partial_combo';
+    if (med.interactionRuleCovered === false) {
+      return med.sourceRef && /Partial Curated Coverage/i.test(med.sourceRef)
+        ? 'partial_combo'
+        : 'rxnorm_only';
+    }
+    if (med.interactionRuleCovered === true) return 'curated';
+    if (med.sourceRef) {
+      if (/Partial Curated Coverage/i.test(med.sourceRef)) return 'partial_combo';
+      return /RxNorm Public API|Uncertain RxNorm|No database match/i.test(med.sourceRef) &&
+        !/Verified Curated Combination/i.test(med.sourceRef)
+        ? 'rxnorm_only'
+        : 'curated';
+    }
+    return 'legacy_unconfirmed';
+  };
+
   ensureSpace(40);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
@@ -100,45 +128,106 @@ export function downloadSafetyReportPdf(report: SafetyReportRecord): void {
   doc.text(`Identified Medicines (${medicines.length})`, margin, y);
   y += 16;
 
+  let uncertainOcrCount = 0;
+  let unmatchedCount = 0;
+  let partialComboCount = 0;
+  let rxNormOnlyCount = 0;
+  let legacyUnconfirmedCount = 0;
+
   for (const med of medicines) {
-    ensureSpace(46);
-    doc.setDrawColor(226, 232, 240);
-    doc.roundedRect(margin, y, contentWidth, 38, 3, 3, 'S');
+    const kind = classifyMed(med);
+    if (kind === 'uncertain_ocr') uncertainOcrCount++;
+    else if (kind === 'unmatched') unmatchedCount++;
+    else if (kind === 'partial_combo') partialComboCount++;
+    else if (kind === 'rxnorm_only') rxNormOnlyCount++;
+    else if (kind === 'legacy_unconfirmed') legacyUnconfirmedCount++;
+
+    const statusTag =
+      kind === 'uncertain_ocr'
+        ? ' [UNCERTAIN OCR — VERIFY]'
+        : kind === 'unmatched'
+          ? ' [UNMATCHED — VERIFY]'
+          : kind === 'partial_combo'
+            ? ' [PARTIAL COVERAGE — COMPANION INGREDIENT(S) UNASSESSED]'
+            : kind === 'rxnorm_only'
+              ? ' [RXNORM ONLY — NOT ASSESSED BY CURATED ENGINE]'
+              : kind === 'legacy_unconfirmed'
+                ? ' [COVERAGE UNCONFIRMED — LEGACY SNAPSHOT]'
+                : '';
+
+    ensureSpace(48);
+    if (kind === 'curated') {
+      doc.setDrawColor(226, 232, 240);
+      doc.setFillColor(255, 255, 255);
+    } else {
+      doc.setDrawColor(252, 211, 77);
+      doc.setFillColor(255, 251, 235);
+    }
+    doc.roundedRect(margin, y, contentWidth, 40, 3, 3, 'FD');
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10);
-    doc.setTextColor(11, 18, 33);
-    const title = `${safeText(med.name, 'Unnamed medicine')}${med.strength ? ` — ${safeText(med.strength)}` : ''}${med.ocrUncertain ? ' [UNCERTAIN OCR]' : ''}`;
+    doc.setFontSize(9.2);
+    doc.setTextColor(kind === 'curated' ? 11 : 146, kind === 'curated' ? 18 : 64, kind === 'curated' ? 33 : 14);
+    const title = `${safeText(med.name, 'Unnamed medicine')}${med.strength ? ` — ${safeText(med.strength)}` : ''}${statusTag}`;
     doc.text(title, margin + 10, y + 15, { maxWidth: contentWidth - 20 });
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
+    doc.setFontSize(8.2);
     doc.setTextColor(71, 85, 105);
     doc.text(
       `Active Ingredient: ${safeText(med.activeIngredient, 'Unverified')}  |  RxCUI: ${med.rxCui ? safeText(med.rxCui) : 'Unavailable (verify)'}  |  Frequency: ${safeText(med.frequency, 'Confirm on Rx')}`,
       margin + 10,
-      y + 29,
+      y + 30,
       { maxWidth: contentWidth - 20 },
     );
-    y += 45;
+    y += 47;
   }
 
-  const unmatchedCount = medicines.filter((m) => !m.rxCui).length;
+  const coverageIncomplete =
+    medicines.length === 0 ||
+    unmatchedCount > 0 ||
+    uncertainOcrCount > 0 ||
+    partialComboCount > 0 ||
+    rxNormOnlyCount > 0 ||
+    legacyUnconfirmedCount > 0 ||
+    (snap.coverage ? snap.coverage.status !== 'complete_coverage' : false);
+
+  const warningParts: string[] = [];
+  if (uncertainOcrCount > 0) {
+    warningParts.push(`${uncertainOcrCount} uncertain OCR item(s) require manual verification`);
+  }
   if (unmatchedCount > 0) {
-    ensureSpace(34);
+    warningParts.push(`${unmatchedCount} unmatched medicine(s) lack an RxCUI match and were NOT screened`);
+  }
+  if (partialComboCount > 0) {
+    warningParts.push(
+      `${partialComboCount} combination medicine(s) have companion active ingredient(s) outside the 18-core-drug / 15-curated-interaction-rule registry (partially assessed only)`,
+    );
+  }
+  if (rxNormOnlyCount > 0) {
+    warningParts.push(
+      `${rxNormOnlyCount} RxNorm-identified medicine(s) are outside the 18-core-drug / 15-curated-interaction-rule registry and were NOT fully assessed`,
+    );
+  }
+  if (legacyUnconfirmedCount > 0) {
+    warningParts.push(
+      `${legacyUnconfirmedCount} medicine(s) come from a legacy snapshot without saved interaction-rule coverage metadata`,
+    );
+  }
+
+  if (warningParts.length > 0) {
+    const warnText = `Incomplete Screening Coverage: ${warningParts.join('; ')}. Unavailable interaction data is NOT a negative safety finding — confirm with a licensed doctor or pharmacist.`;
+    const warnLines = doc.splitTextToSize(warnText, contentWidth - 20);
+    const warnHeight = 16 + warnLines.length * 10.5;
+    ensureSpace(warnHeight + 12);
     doc.setFillColor(255, 251, 235);
     doc.setDrawColor(252, 211, 77);
-    doc.roundedRect(margin, y, contentWidth, 28, 3, 3, 'FD');
+    doc.roundedRect(margin, y, contentWidth, warnHeight, 3, 3, 'FD');
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.2);
     doc.setTextColor(146, 64, 14);
-    doc.text(
-      `Coverage Note: ${unmatchedCount} ${unmatchedCount === 1 ? 'medicine lacks' : 'medicines lack'} a structured RxCUI match. Unavailable data is NOT a negative safety finding.`,
-      margin + 10,
-      y + 17,
-      { maxWidth: contentWidth - 20 },
-    );
-    y += 38;
+    doc.text(warnLines, margin + 10, y + 14);
+    y += warnHeight + 12;
   } else {
     y += 10;
   }
@@ -154,25 +243,25 @@ export function downloadSafetyReportPdf(report: SafetyReportRecord): void {
 
   if (flags.length === 0) {
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9.5);
-    if (unmatchedCount > 0) {
+    doc.setFontSize(9.2);
+    if (coverageIncomplete) {
       doc.setTextColor(146, 64, 14);
-      doc.text(
-        'No rule-based flags triggered, but some medicines lack structured reference coverage. Verify with a pharmacist.',
-        margin,
-        y,
-        { maxWidth: contentWidth },
-      );
+      const msg =
+        medicines.length === 0
+          ? 'No medicines were present in this report snapshot. No safety screening conclusion can be drawn.'
+          : 'No rule-based flags triggered, BUT screening coverage is incomplete (unmatched, uncertain OCR, RxNorm-only, or unconfirmed legacy entries). Do NOT interpret zero flags as a clean safety result — verify all medicines with a licensed pharmacist.';
+      const lines = doc.splitTextToSize(msg, contentWidth);
+      doc.text(lines, margin, y);
+      y += lines.length * 12 + 8;
     } else {
-      doc.setTextColor(13, 148, 136);
-      doc.text(
-        'No duplicate ingredients or interaction flags detected from current structured rules.',
-        margin,
-        y,
-        { maxWidth: contentWidth },
+      doc.setTextColor(51, 65, 85);
+      const lines = doc.splitTextToSize(
+        'No duplicate ingredients or curated interaction flags detected within MediGuard AI\'s 18-core-drug / 15-curated-interaction-rule registry. Absence of a flagged rule does NOT prove safety — confirm allergies, dosages, lab values, and unlisted products with a licensed pharmacist.',
+        contentWidth,
       );
+      doc.text(lines, margin, y);
+      y += lines.length * 12 + 8;
     }
-    y += 20;
   } else {
     for (const flag of flags) {
       const descLines = doc.splitTextToSize(safeText(flag.description), contentWidth - 22);

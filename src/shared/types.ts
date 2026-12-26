@@ -110,6 +110,7 @@ export interface SafetyReportRecord {
     issuedDate?: string;
     generatedAt?: string;
     isDemo?: boolean;
+    coverage?: SafetyCoverageSummary;
     medicines?: Array<{
       name: string;
       genericName: string;
@@ -118,6 +119,14 @@ export interface SafetyReportRecord {
       strength: string;
       frequency: string;
       ocrUncertain: boolean;
+      sourceRef?: string;
+      interactionRuleCovered?: boolean;
+      matchConfidence?: 'confirmed' | 'uncertain';
+      productIdentified?: boolean;
+      ingredientsIdentified?: boolean;
+      ingredientCoverageStatus?: 'full' | 'partial' | 'none';
+      coveredIngredients?: string[];
+      uncoveredIngredients?: string[];
     }>;
     flags?: Array<{
       type: string;
@@ -178,8 +187,31 @@ export interface SafetyCoverageSummary {
   verifiedCount: number;
   unverifiedCount: number;
   unverifiedMeds: string[];
-  status: 'complete_coverage' | 'partial_coverage' | 'no_verified_data';
+  identifiedCount: number;
+  unidentifiedCount: number;
+  unidentifiedMeds: string[];
+  identificationStatus: 'complete' | 'partial' | 'none';
+  ingredientsIdentifiedCount?: number;
+  ingredientsUnidentifiedCount?: number;
+  ingredientsUnidentifiedMeds?: string[];
+  ingredientIdentificationStatus?: 'complete' | 'partial' | 'none';
+  partialRuleCoveredCount?: number;
+  partialRuleCoveredMeds?: string[];
+  ruleCoveredCount: number;
+  ruleUncoveredCount: number;
+  ruleUncoveredMeds: string[];
+  interactionCoverageStatus: 'complete_rules' | 'partial_rules' | 'no_rules';
+  ruleSetSize: {
+    curatedDrugs: number;
+    interactionRules: number;
+  };
+  status:
+    | 'complete_coverage'
+    | 'limited_interaction_coverage'
+    | 'partial_coverage'
+    | 'no_verified_data';
   message: string;
+  interactionMessage: string;
 }
 
 export interface DashboardStats {

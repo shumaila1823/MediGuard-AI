@@ -232,24 +232,41 @@ export const MedicationAnalysis: React.FC<MedicationAnalysisProps> = ({
             </button>
           </section>
 
-          {/* Coverage Warning for Unmatched Medicines */}
+          {/* Coverage Warning for Unmatched or Partially/Uncovered Medicines */}
           {(() => {
             const unmatched = current.medications.filter((m) => !m.rxCui);
-            if (unmatched.length === 0) return null;
+            const partialOrUncovered = current.medications.filter(
+              (m) =>
+                Boolean(m.rxCui) &&
+                (m.sourceRef === 'RxNorm Public API (NLM)' ||
+                  /^Partial Curated Coverage/i.test(m.sourceRef || '')),
+            );
+            if (unmatched.length === 0 && partialOrUncovered.length === 0) return null;
             return (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 flex items-start gap-3">
                 <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-                <div className="text-sm text-amber-900 space-y-0.5">
+                <div className="text-sm text-amber-900 space-y-1">
                   <p className="font-semibold">
-                    Partial reference coverage ({unmatched.length} unmatched{' '}
-                    {unmatched.length === 1 ? 'medicine' : 'medicines'})
+                    Incomplete safety screening coverage
                   </p>
-                  <p className="text-xs text-amber-800 leading-relaxed">
-                    No structured RxCUI match was found for{' '}
-                    <strong>{unmatched.map((m) => m.rawName).join(', ')}</strong>. Unavailable data
-                    is not a negative safety finding — please verify spelling and consult a
-                    pharmacist for complete interaction screening.
-                  </p>
+                  {unmatched.length > 0 && (
+                    <p className="text-xs text-amber-800 leading-relaxed">
+                      <strong>Unverified / unmatched ({unmatched.length}):</strong> No strict,
+                      high-confidence match was found for{' '}
+                      <strong>{unmatched.map((m) => m.rawName).join(', ')}</strong>. Unavailable
+                      data is not a negative safety finding — confirm manually with a pharmacist.
+                    </p>
+                  )}
+                  {partialOrUncovered.length > 0 && (
+                    <p className="text-xs text-amber-800 leading-relaxed">
+                      <strong>
+                        Partially assessed or unassessed ({partialOrUncovered.length}):
+                      </strong>{' '}
+                      <strong>{partialOrUncovered.map((m) => m.rawName).join(', ')}</strong>{' '}
+                      contain active ingredient(s) outside the 18-drug / 15-rule curated interaction
+                      registry. Verify complete combination safety with a licensed pharmacist.
+                    </p>
+                  )}
                 </div>
               </div>
             );
@@ -265,22 +282,32 @@ export const MedicationAnalysis: React.FC<MedicationAnalysisProps> = ({
 
             {current.safetyFlags.length === 0 ? (
               <div className="p-8 text-center">
-                {current.medications.some((m) => !m.rxCui) ? (
+                {current.medications.some(
+                  (m) =>
+                    !m.rxCui ||
+                    m.sourceRef === 'RxNorm Public API (NLM)' ||
+                    /^Partial Curated Coverage/i.test(m.sourceRef || ''),
+                ) ? (
                   <>
                     <AlertTriangle className="w-7 h-7 text-amber-600 mx-auto mb-2" />
                     <p className="text-sm font-semibold text-[#0B1221]">
-                      No rule-based flags triggered, but some medicines lack reference coverage
+                      No curated rule matched, but screening coverage is incomplete
                     </p>
                     <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-                      Confirm unmatched entries against the original prescription and review with a
-                      pharmacist before assuming no interactions exist.
+                      One or more medicines lack verified identification or contain active
+                      ingredients outside the 18-drug / 15-rule curated registry. Do not assume this
+                      combination is safe without pharmacist review.
                     </p>
                   </>
                 ) : (
                   <>
                     <CheckCircle2 className="w-7 h-7 text-[#0D9488] mx-auto mb-2" />
                     <p className="text-sm font-semibold text-[#0B1221]">
-                      No duplicate ingredients or interaction concerns flagged
+                      No curated duplicate or interaction rule matched
+                    </p>
+                    <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                      Absence of a flagged rule does not prove safety. Verify allergies, dosages,
+                      and unlisted interactions with a licensed clinician or pharmacist.
                     </p>
                   </>
                 )}

@@ -22,6 +22,13 @@ interface CheckedMed {
   sourceRef: string;
   sourceUrl: string;
   matchConfidence: 'confirmed' | 'uncertain';
+  productIdentified?: boolean;
+  ingredientsIdentified?: boolean;
+  interactionRuleCovered?: boolean;
+  ingredientCoverageStatus?: 'full' | 'partial' | 'none';
+  coveredIngredients?: string[];
+  uncoveredIngredients?: string[];
+  matchReason?: string;
 }
 
 interface CheckedFlag {
@@ -303,15 +310,15 @@ export const InteractionChecker: React.FC = () => {
           {/* Results */}
           {results && (
             <div className="space-y-6">
-              {/* Explicit Data Coverage Distinction Banner */}
+              {/* Explicit Data Coverage Distinction Banner (Identification vs. Interaction Rules) */}
               {results.coverage && (
                 <div
                   className={`rounded-xl border p-4 flex items-start gap-3 text-sm ${
-                    results.coverage.status === 'no_verified_data'
-                      ? 'border-amber-300 bg-amber-50 text-amber-900'
-                      : results.coverage.status === 'partial_coverage'
-                        ? 'border-amber-200 bg-amber-50/70 text-amber-900'
-                        : 'border-teal-200 bg-teal-50/70 text-teal-900'
+                    results.coverage.status === 'complete_coverage'
+                      ? 'border-teal-200 bg-teal-50/70 text-teal-900'
+                      : results.coverage.status === 'no_verified_data'
+                        ? 'border-amber-300 bg-amber-50 text-amber-900'
+                        : 'border-amber-200 bg-amber-50/80 text-amber-900'
                   }`}
                 >
                   {results.coverage.status === 'complete_coverage' ? (
@@ -319,12 +326,38 @@ export const InteractionChecker: React.FC = () => {
                   ) : (
                     <HelpCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   )}
-                  <div className="space-y-0.5">
-                    <p className="font-semibold text-xs">
-                      Database Coverage: {results.coverage.verifiedCount} of{' '}
-                      {results.coverage.totalChecked} matched structured reference records
-                    </p>
+                  <div className="space-y-1.5 flex-1">
+                    <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs font-semibold">
+                      <span className="tabular-nums">
+                        Product Identification:{' '}
+                        {results.coverage.identifiedCount ?? results.coverage.verifiedCount} of{' '}
+                        {results.coverage.totalChecked} matched
+                      </span>
+                      <span className="tabular-nums">
+                        Active Ingredients Identified:{' '}
+                        {results.coverage.ingredientsIdentifiedCount ??
+                          results.coverage.identifiedCount ??
+                          results.coverage.verifiedCount}{' '}
+                        of {results.coverage.totalChecked} verified
+                      </span>
+                      <span className="tabular-nums">
+                        Full Rule Coverage:{' '}
+                        {results.coverage.ruleCoveredCount ?? 0} of {results.coverage.totalChecked}{' '}
+                        covered
+                        {results.coverage.partialRuleCoveredCount
+                          ? ` (${results.coverage.partialRuleCoveredCount} partial)`
+                          : ''}{' '}
+                        ({results.coverage.ruleSetSize?.curatedDrugs ?? 18} drugs /{' '}
+                        {results.coverage.ruleSetSize?.interactionRules ?? 15} rules)
+                      </span>
+                    </div>
                     <p className="text-xs leading-relaxed">{results.coverage.message}</p>
+                    {results.coverage.interactionMessage && (
+                      <p className="text-xs leading-relaxed opacity-90">
+                        <strong>Interaction Screening:</strong>{' '}
+                        {results.coverage.interactionMessage}
+                      </p>
+                    )}
                   </div>
                 </div>
               )}
@@ -342,26 +375,28 @@ export const InteractionChecker: React.FC = () => {
 
                 {results.flags.length === 0 ? (
                   <div className="p-8 text-center">
-                    {results.coverage?.status === 'no_verified_data' ? (
+                    {results.coverage?.status !== 'complete_coverage' ? (
                       <>
                         <HelpCircle className="w-8 h-8 text-amber-600 mx-auto mb-2" />
                         <p className="font-semibold text-[#0B1221]">
-                          Unable to screen — reference data unavailable
+                          Incomplete screening — cannot evaluate interaction safety
                         </p>
                         <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
-                          This is not a negative safety result. Confirm these names directly with a
-                          pharmacist or DailyMed.
+                          No rule matched, which is NOT a negative safety finding because one or
+                          more entered medicines lack verified identification or curated interaction
+                          rules. Confirm with a pharmacist or DailyMed.
                         </p>
                       </>
                     ) : (
                       <>
                         <CheckCircle2 className="w-8 h-8 text-[#0D9488] mx-auto mb-2" />
                         <p className="font-semibold text-[#0B1221]">
-                          No rule-matched duplicates or interactions detected among verified items
+                          No curated rule matched among screened medicines
                         </p>
                         <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
-                          Always verify with a pharmacist or prescribing physician for individual
-                          allergies, lab values, dosages, and unlisted supplements.
+                          Absence of a flagged rule does not prove a medicine is safe. Always verify
+                          allergies, lab values, dosages, unlisted interactions, and supplements
+                          with a licensed pharmacist or doctor.
                         </p>
                       </>
                     )}
@@ -459,24 +494,34 @@ export const InteractionChecker: React.FC = () => {
                     <tbody className="divide-y divide-slate-100">
                       {results.medications.map((m) => (
                         <tr key={m.rawName} className="hover:bg-slate-50/70">
-                          <td className="py-3 px-6 font-medium text-[#0B1221]">{m.rawName}</td>
+                          <td className="py-3 px-6">
+                            <p className="font-medium text-[#0B1221]">{m.rawName}</p>
+                            {m.matchReason && (
+                              <p className="text-[11px] text-slate-500 mt-0.5 max-w-xs">
+                                {m.matchReason}
+                              </p>
+                            )}
+                          </td>
                           <td className="py-3 px-4 text-slate-700">{m.genericName || '—'}</td>
                           <td className="py-3 px-4 text-slate-700">{m.activeIngredient}</td>
                           <td className="py-3 px-4 font-mono text-xs text-slate-600 tabular-nums">
-                            {m.rxCui || 'Unmatched'}
+                            {m.rxCui || 'Unverified'}
                           </td>
                           <td className="py-3 px-6 text-xs font-medium">
-                            <span
-                              className={
-                                m.matchConfidence === 'confirmed'
-                                  ? 'text-[#0D9488]'
-                                  : 'text-amber-700'
-                              }
-                            >
-                              {m.matchConfidence === 'confirmed'
-                                ? 'Confirmed'
-                                : 'Unavailable — Verify'}
-                            </span>
+                            {m.matchConfidence === 'confirmed' && m.interactionRuleCovered ? (
+                              <span className="text-[#0D9488]">Confirmed (All ingredients covered)</span>
+                            ) : m.matchConfidence === 'confirmed' &&
+                              m.ingredientCoverageStatus === 'partial' ? (
+                              <span className="text-amber-700">
+                                Partially covered (companion ingredient unassessed)
+                              </span>
+                            ) : m.matchConfidence === 'confirmed' ? (
+                              <span className="text-amber-700">
+                                Identified (No curated interaction rules)
+                              </span>
+                            ) : (
+                              <span className="text-amber-800">Uncertain — Verify manually</span>
+                            )}
                           </td>
                         </tr>
                       ))}

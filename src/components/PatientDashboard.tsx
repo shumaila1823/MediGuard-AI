@@ -21,11 +21,13 @@ import { downloadSafetyReportPdf } from '../lib/pdfReport.ts';
 import type {
   DashboardStats,
   PageRoute,
+  SafetyCoverageSummary,
   SafetyReportRecord,
 } from '../shared/types.ts';
 
 interface DashboardData {
   stats: DashboardStats;
+  safetyCoverage?: SafetyCoverageSummary;
   adherenceTrend: Array<{
     date: string;
     day: string;
@@ -341,11 +343,48 @@ export const PatientDashboard: React.FC<PatientDashboardProps> = ({
             </button>
           </div>
           {data.recentFlags.length === 0 ? (
-            <div className="p-6 text-sm text-slate-500">
-              No safety flags recorded across your current prescriptions.
-            </div>
+            data.safetyCoverage && data.safetyCoverage.totalChecked === 0 ? (
+              <div className="p-6 text-sm text-slate-500">
+                No medicines recorded yet. Upload a prescription to begin screening (18 core drugs
+                / 15 curated interaction rules).
+              </div>
+            ) : data.safetyCoverage && data.safetyCoverage.status !== 'complete_coverage' ? (
+              <div className="p-6 text-sm text-amber-900 bg-amber-50/80 space-y-1.5">
+                <p className="font-semibold">
+                  No rule-based flags triggered — screening coverage is incomplete
+                </p>
+                <p className="text-xs text-amber-800">
+                  {data.safetyCoverage.ruleCoveredCount} of {data.safetyCoverage.totalChecked}{' '}
+                  medicine(s) are covered by MediGuard AI&apos;s{' '}
+                  {data.safetyCoverage.ruleSetSize.curatedDrugs}-core-drug /{' '}
+                  {data.safetyCoverage.ruleSetSize.interactionRules}-curated-interaction-rule
+                  registry. Zero detected flags does NOT mean screening is complete or safe — verify
+                  unmatched or RxNorm-only medicines with a licensed pharmacist.
+                </p>
+              </div>
+            ) : (
+              <div className="p-6 text-sm text-slate-600 space-y-1">
+                <p className="font-medium text-[#0B1221]">
+                  No curated duplicate or interaction flags detected
+                </p>
+                <p className="text-xs text-slate-500">
+                  Checked within MediGuard AI&apos;s 18-core-drug / 15-curated-interaction-rule
+                  registry. Absence of detected flags does not guarantee complete safety — confirm
+                  unlisted medicines, dosages, and allergies with a pharmacist.
+                </p>
+              </div>
+            )
           ) : (
             <div className="divide-y divide-slate-100">
+              {data.safetyCoverage && data.safetyCoverage.status !== 'complete_coverage' && (
+                <div className="px-6 py-2.5 bg-amber-50 text-xs text-amber-900">
+                  Partial screening coverage: {data.safetyCoverage.ruleCoveredCount} of{' '}
+                  {data.safetyCoverage.totalChecked} medicine(s) are covered by the{' '}
+                  {data.safetyCoverage.ruleSetSize.curatedDrugs}-drug /{' '}
+                  {data.safetyCoverage.ruleSetSize.interactionRules}-rule curated interaction
+                  engine. Unassessed medicines are not ruled safe.
+                </div>
+              )}
               {data.recentFlags.map((flag) => (
                 <div key={flag.id} className="px-6 py-3.5 flex items-start gap-3">
                   <AlertTriangle

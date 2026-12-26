@@ -3,7 +3,33 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { Loader2 } from 'lucide-react';
 import { auth, authFetch, logOut } from './lib/firebase.ts';
 import { readJsonSafe } from './lib/http.ts';
-import type { PageRoute, UserProfile } from './shared/types.ts';
+import type { PageRoute, UserProfile, UserRole } from './shared/types.ts';
+
+const DEMO_PERSPECTIVE_STORAGE_KEY = 'mediguard_demo_perspective';
+
+function readStoredDemoPerspective(): UserRole | null {
+  try {
+    const raw = window.localStorage.getItem(DEMO_PERSPECTIVE_STORAGE_KEY);
+    if (raw === 'patient' || raw === 'doctor' || raw === 'pharmacist') {
+      return raw;
+    }
+  } catch {
+    // Ignore storage access errors in restricted iframe environments.
+  }
+  return null;
+}
+
+function writeStoredDemoPerspective(value: UserRole | null): void {
+  try {
+    if (value) {
+      window.localStorage.setItem(DEMO_PERSPECTIVE_STORAGE_KEY, value);
+    } else {
+      window.localStorage.removeItem(DEMO_PERSPECTIVE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage access errors in restricted iframe environments.
+  }
+}
 
 import { LandingPage } from './components/LandingPage.tsx';
 import { AuthView } from './components/AuthView.tsx';
@@ -22,9 +48,17 @@ import { AboutDeckView } from './components/AboutDeckView.tsx';
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [demoPerspective, setDemoPerspective] = useState<UserRole | null>(() =>
+    readStoredDemoPerspective(),
+  );
   const [page, setPage] = useState<PageRoute>('landing');
   const [selectedPrescriptionId, setSelectedPrescriptionId] = useState<number | null>(null);
   const inFlightSync = useRef<Promise<UserProfile | null> | null>(null);
+
+  const handleDemoPerspectiveChange = (nextRole: UserRole) => {
+    setDemoPerspective(nextRole);
+    writeStoredDemoPerspective(nextRole);
+  };
 
   const syncUserProfile = async (): Promise<UserProfile | null> => {
     if (inFlightSync.current) {
@@ -92,6 +126,8 @@ export default function App() {
       await logOut();
     } finally {
       setUser(null);
+      setDemoPerspective(null);
+      writeStoredDemoPerspective(null);
       setSelectedPrescriptionId(null);
       setPage('landing');
     }
@@ -128,6 +164,7 @@ export default function App() {
     <AppShell
       currentPage={page}
       user={user}
+      demoPerspective={demoPerspective ?? user?.role}
       onNavigate={handleNavigate}
       onSignOut={handleSignOut}
     >
@@ -155,10 +192,17 @@ export default function App() {
         <MedicationExplainer defaultLanguage={user.preferredLanguage} />
       )}
       {page === 'reminders' && user && <MedicationReminders />}
-      {page === 'clinician' && user && <ClinicianDashboard user={user} />}
+      {page === 'clinician' && user && (
+        <ClinicianDashboard user={user} demoPerspective={demoPerspective ?? user.role} />
+      )}
       {page === 'reports' && user && <ReportsView />}
       {page === 'settings' && user && (
-        <SettingsView user={user} onUserUpdated={(u) => setUser(u)} />
+        <SettingsView
+          user={user}
+          demoPerspective={demoPerspective ?? user.role}
+          onDemoPerspectiveChange={handleDemoPerspectiveChange}
+          onUserUpdated={(u) => setUser(u)}
+        />
       )}
       {page === 'about' && <AboutDeckView onNavigate={handleNavigate} />}
     </AppShell>

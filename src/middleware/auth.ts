@@ -6,6 +6,25 @@ export interface AuthRequest extends Request {
   user?: DecodedIdToken;
 }
 
+const SHOULD_CHECK_REVOKED = process.env.FIREBASE_CHECK_REVOKED === 'true';
+
+function getAuthErrorMessage(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  switch (code) {
+    case 'auth/id-token-expired':
+      return 'Your sign-in session has expired. Please sign in again.';
+    case 'auth/id-token-revoked':
+      return 'Your sign-in session has been revoked. Please sign in again.';
+    case 'auth/user-disabled':
+      return 'This account has been disabled.';
+    default:
+      return 'Invalid or expired sign-in session.';
+  }
+}
+
 export const requireAuth = async (
   req: AuthRequest,
   res: Response,
@@ -24,12 +43,12 @@ export const requireAuth = async (
   }
 
   try {
-    req.user = await adminAuth.verifyIdToken(token);
+    req.user = await adminAuth.verifyIdToken(token, SHOULD_CHECK_REVOKED);
     next();
     return;
   } catch (error) {
     console.error('Error verifying Firebase ID token:', error);
-    res.status(401).json({ error: 'Invalid or expired sign-in session.' });
+    res.status(401).json({ error: getAuthErrorMessage(error) });
     return;
   }
 };

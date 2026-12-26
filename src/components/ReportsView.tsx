@@ -193,68 +193,177 @@ export const ReportsView: React.FC = () => {
                   </div>
                 </div>
 
-                {isOpen && (
-                  <div className="px-6 py-5 bg-slate-50 border-t border-slate-200 space-y-4 text-xs text-slate-700">
-                    <div>
-                      <p className="font-semibold text-[#0B1221] mb-2">
-                        Identified Medicines ({snap.medicines?.length || 0})
-                      </p>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                        {(snap.medicines || []).map((m, idx) => (
-                          <div
-                            key={idx}
-                            className="rounded-lg border border-slate-200 bg-white px-3 py-2"
-                          >
-                            <p className="font-semibold text-[#0B1221]">
-                              {m.name} {m.strength ? `— ${m.strength}` : ''}
-                              {m.ocrUncertain ? ' [Uncertain OCR]' : ''}
+                {isOpen && (() => {
+                  const snapMeds = snap.medicines || [];
+                  const classifyMed = (m: NonNullable<typeof snap.medicines>[number]) => {
+                    if (m.ocrUncertain) return 'uncertain_ocr' as const;
+                    if (!m.rxCui) return 'unmatched' as const;
+                    if (m.ingredientCoverageStatus === 'partial') return 'partial_combo' as const;
+                    if (m.interactionRuleCovered === false) {
+                      return m.sourceRef && /Partial Curated Coverage/i.test(m.sourceRef)
+                        ? ('partial_combo' as const)
+                        : ('rxnorm_only' as const);
+                    }
+                    if (m.interactionRuleCovered === true) return 'curated' as const;
+                    if (m.sourceRef) {
+                      if (/Partial Curated Coverage/i.test(m.sourceRef)) {
+                        return 'partial_combo' as const;
+                      }
+                      return /RxNorm Public API|Uncertain RxNorm|No database match/i.test(m.sourceRef) &&
+                        !/Verified Curated Combination/i.test(m.sourceRef)
+                        ? ('rxnorm_only' as const)
+                        : ('curated' as const);
+                    }
+                    return 'legacy_unconfirmed' as const;
+                  };
+
+                  const counts = snapMeds.reduce(
+                    (acc, m) => {
+                      acc[classifyMed(m)] += 1;
+                      return acc;
+                    },
+                    {
+                      uncertain_ocr: 0,
+                      unmatched: 0,
+                      partial_combo: 0,
+                      rxnorm_only: 0,
+                      legacy_unconfirmed: 0,
+                      curated: 0,
+                    },
+                  );
+                  const hasIncompleteCoverage =
+                    snapMeds.length === 0 ||
+                    counts.uncertain_ocr > 0 ||
+                    counts.unmatched > 0 ||
+                    counts.partial_combo > 0 ||
+                    counts.rxnorm_only > 0 ||
+                    counts.legacy_unconfirmed > 0 ||
+                    (snap.coverage ? snap.coverage.status !== 'complete_coverage' : false);
+                  const ruleSet = snap.coverage?.ruleSetSize || {
+                    curatedDrugs: 18,
+                    interactionRules: 15,
+                  };
+
+                  return (
+                    <div className="px-6 py-5 bg-slate-50 border-t border-slate-200 space-y-4 text-xs text-slate-700">
+                      <div
+                        className={`rounded-lg border px-3.5 py-2.5 space-y-1 ${
+                          hasIncompleteCoverage
+                            ? 'bg-amber-50 border-amber-200 text-amber-900'
+                            : 'bg-white border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <p className="font-semibold">
+                          {hasIncompleteCoverage
+                            ? 'Incomplete Interaction Screening Coverage'
+                            : `Curated Registry Coverage (${counts.curated}/${snapMeds.length} medicines)`}
+                        </p>
+                        <p>
+                          {snap.coverage?.interactionMessage ||
+                            (hasIncompleteCoverage
+                              ? `${counts.uncertain_ocr} uncertain OCR, ${counts.unmatched} unmatched, ${counts.partial_combo} partial combo (companion ingredient unassessed), ${counts.rxnorm_only} RxNorm-only (outside the ${ruleSet.curatedDrugs}-drug / ${ruleSet.interactionRules}-rule engine)${
+                                  counts.legacy_unconfirmed > 0
+                                    ? `, ${counts.legacy_unconfirmed} legacy unconfirmed`
+                                    : ''
+                                }. Unavailable data is NOT a negative safety finding.`
+                              : `All ${snapMeds.length} medicine(s) matched the curated ${ruleSet.curatedDrugs}-core-drug / ${ruleSet.interactionRules}-curated-rule registry. Unlisted interactions are not ruled out.`)}
+                        </p>
+                      </div>
+
+                      <div>
+                        <p className="font-semibold text-[#0B1221] mb-2">
+                          Identified Medicines ({snapMeds.length})
+                        </p>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                          {snapMeds.map((m, idx) => {
+                            const kind = classifyMed(m);
+                            const badge =
+                              kind === 'uncertain_ocr'
+                                ? ' [Uncertain OCR]'
+                                : kind === 'unmatched'
+                                  ? ' [Unmatched — Verify]'
+                                  : kind === 'partial_combo'
+                                    ? ' [Partial coverage — companion ingredient(s) unassessed]'
+                                    : kind === 'rxnorm_only'
+                                      ? ' [RxNorm only — Not assessed by curated engine]'
+                                      : kind === 'legacy_unconfirmed'
+                                        ? ' [Legacy snapshot — coverage unconfirmed]'
+                                        : '';
+                            return (
+                              <div
+                                key={idx}
+                                className={`rounded-lg border px-3 py-2 ${
+                                  kind === 'curated'
+                                    ? 'border-slate-200 bg-white'
+                                    : 'border-amber-200 bg-amber-50/70'
+                                }`}
+                              >
+                                <p className="font-semibold text-[#0B1221]">
+                                  {m.name} {m.strength ? `— ${m.strength}` : ''}
+                                  {badge && <span className="text-amber-800">{badge}</span>}
+                                </p>
+                                <p className="text-slate-500">
+                                  Active: {m.activeIngredient} · RxCUI: {m.rxCui || 'Unavailable'} ·{' '}
+                                  {m.frequency || 'Confirm on Rx'}
+                                </p>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div>
+                        <p className="font-semibold text-[#0B1221] mb-2">
+                          Safety Findings &amp; Evidence ({snap.flags?.length || 0})
+                        </p>
+                        {(snap.flags || []).length === 0 ? (
+                          hasIncompleteCoverage ? (
+                            <p className="text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+                              No curated rule triggered, but screening coverage is incomplete
+                              (unverified OCR, unmatched, RxNorm-only, or unconfirmed legacy entries
+                              outside the {ruleSet.curatedDrugs}-drug / {ruleSet.interactionRules}
+                              -rule curated engine). Zero flags does NOT indicate safety — verify
+                              with a pharmacist.
                             </p>
-                            <p className="text-slate-500">
-                              Active: {m.activeIngredient} · RxCUI: {m.rxCui || 'Unavailable'} ·{' '}
-                              {m.frequency || 'Confirm on Rx'}
+                          ) : (
+                            <p className="text-slate-600">
+                              No curated duplicate or interaction rule matched within the{' '}
+                              {ruleSet.curatedDrugs}-core-drug / {ruleSet.interactionRules}
+                              -curated-rule registry. Absence of a flagged rule does not prove
+                              safety — confirm allergies, dosages, and unlisted interactions with a
+                              pharmacist.
                             </p>
+                          )
+                        ) : (
+                          <div className="space-y-2">
+                            {(snap.flags || []).map((f, idx) => (
+                              <div
+                                key={idx}
+                                className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 space-y-1"
+                              >
+                                <p className="font-semibold text-[#0B1221]">
+                                  [{f.severity.toUpperCase()}] {f.title} ·{' '}
+                                  <span className="capitalize font-normal text-slate-500">
+                                    {f.reviewStatus}
+                                  </span>
+                                </p>
+                                <p className="text-slate-600">{f.description}</p>
+                                <p className="text-slate-500">
+                                  Evidence: {f.evidence} · Source: {f.sourceRef}
+                                </p>
+                                {f.reviewerNote && (
+                                  <p className="text-[#0D9488] font-medium">
+                                    Clinician note: {f.reviewerNote}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
                           </div>
-                        ))}
+                        )}
                       </div>
                     </div>
-
-                    <div>
-                      <p className="font-semibold text-[#0B1221] mb-2">
-                        Safety Findings &amp; Evidence ({snap.flags?.length || 0})
-                      </p>
-                      {(snap.flags || []).length === 0 ? (
-                        <p className="text-[#0D9488]">
-                          No rule-matched duplicates or interactions recorded in this snapshot.
-                        </p>
-                      ) : (
-                        <div className="space-y-2">
-                          {(snap.flags || []).map((f, idx) => (
-                            <div
-                              key={idx}
-                              className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 space-y-1"
-                            >
-                              <p className="font-semibold text-[#0B1221]">
-                                [{f.severity.toUpperCase()}] {f.title} ·{' '}
-                                <span className="capitalize font-normal text-slate-500">
-                                  {f.reviewStatus}
-                                </span>
-                              </p>
-                              <p className="text-slate-600">{f.description}</p>
-                              <p className="text-slate-500">
-                                Evidence: {f.evidence} · Source: {f.sourceRef}
-                              </p>
-                              {f.reviewerNote && (
-                                <p className="text-[#0D9488] font-medium">
-                                  Clinician note: {f.reviewerNote}
-                                </p>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
               </article>
             );
           })}

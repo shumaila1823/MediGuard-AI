@@ -279,6 +279,7 @@ const COMBINATION_INGREDIENTS: Record<string, string[]> = {
   'nyquil': ['acetaminophen', 'dextromethorphan', 'doxylamine'],
   'combiflam': ['ibuprofen', 'acetaminophen'],
   'augmentin': ['amoxicillin', 'clavulanate'],
+  'amoxicillin/clavulanate': ['amoxicillin', 'clavulanate'],
 };
 
 interface InteractionRule {
@@ -456,60 +457,506 @@ export interface NormalizedDrugResult {
   sourceRef: string;
   sourceUrl: string;
   matchConfidence: 'confirmed' | 'uncertain';
+  productIdentified: boolean;
+  ingredientsIdentified: boolean;
+  interactionRuleCovered: boolean;
+  ingredientCoverageStatus: 'full' | 'partial' | 'none';
+  coveredIngredients: string[];
+  uncoveredIngredients: string[];
+  matchReason: string;
+}
+
+export const CURATED_RULE_SET_INFO = {
+  curatedDrugs: CURATED_DRUGS.length,
+  interactionRules: INTERACTION_RULES.length,
+};
+
+const BENIGN_FORMULATION_WORDS = new Set([
+  'sodium',
+  'potassium',
+  'calcium',
+  'besylate',
+  'maleate',
+  'tartrate',
+  'fumarate',
+  'succinate',
+  'citrate',
+  'acetate',
+  'phosphate',
+  'hydrochloride',
+  'extra',
+  'plus',
+  'forte',
+  'ds',
+  'oral',
+  'susp',
+  'suspension',
+  'drops',
+  'delayed',
+  'extended',
+  'release',
+  'coated',
+  'acid',
+  'with',
+  'and',
+]);
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function cleanDrugName(name: string): string {
   return name
     .toLowerCase()
     .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|ml|iu|%)\b/gi, '')
-    .replace(/\b(tab|tablet|tablets|cap|capsule|capsules|syrup|inj|injection|od|bd|tds|qid|prn|er|sr|xr|dr|hcl)\b/gi, '')
+    .replace(
+      /\b(tab|tablet|tablets|cap|capsule|capsules|caplet|caplets|syrup|inj|injection|od|bd|tds|qid|prn|er|sr|xr|dr|hcl)\b/gi,
+      '',
+    )
     .replace(/[^\w\s/+-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
+function levenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+function levenshteinSimilarity(a: string, b: string): number {
+  const maxLen = Math.max(a.length, b.length);
+  if (maxLen === 0) return 1;
+  return 1 - levenshteinDistance(a, b) / maxLen;
+}
+
+function hasExactOrBoundaryToken(haystack: string, alias: string): boolean {
+  const normAlias = alias.trim().toLowerCase();
+  if (!normAlias) return false;
+  if (haystack === normAlias) return true;
+  // Short acronyms (<= 3 chars, e.g. "asa" for Aspirin) must match the full cleaned name exactly
+  // to prevent false matches inside words ("sulfasalazine", "basaglar", "nasal spray") or phrases.
+  if (normAlias.length <= 3) {
+    return false;
+  }
+  const re = new RegExp(`(?:^|[\\s/+-])${escapeRegExp(normAlias)}(?:$|[\\s/+-])`);
+  return re.test(haystack);
+}
+
+function getAllDrugTerms(drug: CuratedDrug): string[] {
+  return Array.from(
+    new Set([
+      drug.genericName.toLowerCase(),
+      ...drug.aliases.map((a) => a.toLowerCase()),
+      ...drug.commonBrands.map((b) => b.toLowerCase()),
+      ...drug.activeIngredients.map((i) => i.toLowerCase()),
+    ]),
+  ).sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Strict, context-aware curated drug matcher.
+ * - Never matches substrings inside unrelated words (fixes "asa" -> Sulfasalazine/Basaglar/Nasal spray).
+ * - Short acronyms (<= 3 chars) only match standalone exact strings.
+ * - Rejects ambiguous entries matching more than one distinct curated drug.
+ * - Rejects multi-word entries containing unrecognized extra words (e.g. "furosemide warfarin typo").
+ */
 export function findCuratedDrug(rawName: string): CuratedDrug | null {
   const cleaned = cleanDrugName(rawName);
   if (!cleaned) return null;
 
+  // 1. Exact full-string match on generic name or explicit alias/combination name
+  const exactMatches = CURATED_DRUGS.filter(
+    (drug) =>
+      cleaned === drug.genericName.toLowerCase() ||
+      drug.aliases.some((alias) => cleaned === alias.toLowerCase()),
+  );
+  if (exactMatches.length === 1) return exactMatches[0];
+  if (exactMatches.length > 1) return null;
+
+  // 2. Whole-token boundary match across curated drugs (excluding short acronyms)
+  const matchedDrugs: Array<{ drug: CuratedDrug; matchedTerms: string[] }> = [];
   for (const drug of CURATED_DRUGS) {
-    if (cleaned === drug.genericName.toLowerCase()) return drug;
-    if (drug.aliases.some((alias) => cleaned === alias || cleaned.includes(alias))) {
-      return drug;
+    const terms = getAllDrugTerms(drug).filter((t) => hasExactOrBoundaryToken(cleaned, t));
+    if (terms.length > 0) {
+      matchedDrugs.push({ drug, matchedTerms: terms });
     }
   }
-  return null;
+
+  // Reject if no curated drug matched OR if multiple distinct curated drugs match one input string
+  if (matchedDrugs.length !== 1) return null;
+
+  const { drug, matchedTerms } = matchedDrugs[0];
+  // Verify there are no unrecognized non-descriptor words left over after removing matched terms
+  // (e.g. "Brufen (Ibuprofen)" -> residual "", allowed; "furosemide warfarin typo" -> residual "furosemide typo", rejected!)
+  let residual = cleaned;
+  for (const term of matchedTerms.sort((a, b) => b.length - a.length)) {
+    const re = new RegExp(`(?:^|[\\s/+-])${escapeRegExp(term)}(?=$|[\\s/+-])`, 'g');
+    residual = residual.replace(re, ' ');
+  }
+  const leftoverTokens = residual
+    .split(/[\s/+-]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0 && !BENIGN_FORMULATION_WORDS.has(t));
+
+  // Allow explicit combo companion ingredient tokens for known combination products (e.g. "clavulanate", "caffeine")
+  const comboTokens = new Set(
+    Object.values(COMBINATION_INGREDIENTS)
+      .flat()
+      .map((i) => i.toLowerCase()),
+  );
+  const isKnownCombo = Object.keys(COMBINATION_INGREDIENTS).some((k) =>
+    hasExactOrBoundaryToken(cleaned, k),
+  );
+  const unexpectedTokens = leftoverTokens.filter(
+    (t) => !(isKnownCombo && comboTokens.has(t)) && !drug.activeIngredients.includes(t),
+  );
+
+  if (unexpectedTokens.length > 0) {
+    return null;
+  }
+
+  return drug;
+}
+
+export function findCuratedDrugByRxCui(rxCui: string | undefined): CuratedDrug | null {
+  const trimmed = (rxCui || '').trim();
+  if (!trimmed) return null;
+  return CURATED_DRUGS.find((drug) => drug.rxCui === trimmed) || null;
+}
+
+export function findCuratedDrugByIngredient(ingredient: string): CuratedDrug | null {
+  const norm = ingredient.trim().toLowerCase();
+  if (!norm) return null;
+  return (
+    CURATED_DRUGS.find(
+      (drug) =>
+        drug.genericName.toLowerCase() === norm ||
+        drug.activeIngredients.some((i) => i.toLowerCase() === norm),
+    ) || null
+  );
+}
+
+export function evaluateIngredientsCoverage(ingredients: string[]): {
+  coveredIngredients: string[];
+  uncoveredIngredients: string[];
+  allCovered: boolean;
+  status: 'full' | 'partial' | 'none';
+} {
+  const unique = Array.from(
+    new Set(ingredients.map((i) => i.trim().toLowerCase()).filter(Boolean)),
+  );
+  const coveredIngredients = unique.filter((i) => Boolean(findCuratedDrugByIngredient(i)));
+  const uncoveredIngredients = unique.filter((i) => !findCuratedDrugByIngredient(i));
+  const allCovered = unique.length > 0 && uncoveredIngredients.length === 0;
+  const status: 'full' | 'partial' | 'none' = allCovered
+    ? 'full'
+    : coveredIngredients.length > 0
+      ? 'partial'
+      : 'none';
+  return {
+    coveredIngredients,
+    uncoveredIngredients,
+    allCovered,
+    status,
+  };
+}
+
+export function getStoredMedIngredientCoverage(med: {
+  rawName?: string;
+  genericName?: string;
+  activeIngredient?: string;
+  rxCui?: string;
+  ocrUncertain?: boolean;
+  sourceRef?: string;
+  interactionRuleCovered?: boolean;
+  ingredientsIdentified?: boolean;
+  ingredientCoverageStatus?: 'full' | 'partial' | 'none';
+}): {
+  productIdentified: boolean;
+  ingredientsIdentified: boolean;
+  interactionRuleCovered: boolean;
+  ingredientCoverageStatus: 'full' | 'partial' | 'none';
+} {
+  if (!med.rxCui || med.ocrUncertain) {
+    return {
+      productIdentified: false,
+      ingredientsIdentified: false,
+      interactionRuleCovered: false,
+      ingredientCoverageStatus: 'none',
+    };
+  }
+
+  // If explicit coverage metadata was already computed and supplied, respect it directly.
+  if (
+    typeof med.interactionRuleCovered === 'boolean' &&
+    med.ingredientCoverageStatus &&
+    typeof med.ingredientsIdentified === 'boolean'
+  ) {
+    return {
+      productIdentified: true,
+      ingredientsIdentified: med.ingredientsIdentified,
+      interactionRuleCovered: med.interactionRuleCovered,
+      ingredientCoverageStatus: med.ingredientCoverageStatus,
+    };
+  }
+
+  const parsedIngredients = (med.activeIngredient || '')
+    .toLowerCase()
+    .split(/[+,/]/)
+    .map((s) => s.trim())
+    .filter((s) => s && !s.startsWith('unverified'));
+
+  const comboFromName = med.rawName ? extractComboIngredients(med.rawName, null) : [];
+  const combinedIngredients = Array.from(new Set([...comboFromName, ...parsedIngredients]));
+
+  const isPartialSource = Boolean(
+    med.sourceRef && /Partial Curated Coverage/i.test(med.sourceRef),
+  );
+  const isRxNormOnlySource = Boolean(
+    med.sourceRef &&
+      /RxNorm Public API|Uncertain RxNorm|No database match/i.test(med.sourceRef) &&
+      !/Verified Curated Combination/i.test(med.sourceRef),
+  );
+
+  if (combinedIngredients.length >= 2) {
+    const ingCov = evaluateIngredientsCoverage(combinedIngredients);
+    const covered =
+      typeof med.interactionRuleCovered === 'boolean'
+        ? med.interactionRuleCovered && ingCov.allCovered
+        : !isPartialSource && !isRxNormOnlySource && ingCov.allCovered;
+    return {
+      productIdentified: true,
+      ingredientsIdentified: true,
+      interactionRuleCovered: covered,
+      ingredientCoverageStatus: covered ? 'full' : ingCov.status,
+    };
+  }
+
+  if (isPartialSource) {
+    return {
+      productIdentified: true,
+      ingredientsIdentified: true,
+      interactionRuleCovered: false,
+      ingredientCoverageStatus: 'partial',
+    };
+  }
+
+  if (isRxNormOnlySource) {
+    const hasUnexpanded =
+      combinedIngredients.length === 0 ||
+      (med.genericName || '').toLowerCase() === combinedIngredients[0];
+    return {
+      productIdentified: true,
+      ingredientsIdentified: !hasUnexpanded,
+      interactionRuleCovered: false,
+      ingredientCoverageStatus: 'none',
+    };
+  }
+
+  const curatedByRxCui = findCuratedDrugByRxCui(med.rxCui);
+  if (curatedByRxCui) {
+    const covered =
+      typeof med.interactionRuleCovered === 'boolean' ? med.interactionRuleCovered : true;
+    return {
+      productIdentified: true,
+      ingredientsIdentified: true,
+      interactionRuleCovered: covered,
+      ingredientCoverageStatus: covered ? 'full' : 'partial',
+    };
+  }
+
+  return {
+    productIdentified: true,
+    ingredientsIdentified: combinedIngredients.length > 0,
+    interactionRuleCovered: false,
+    ingredientCoverageStatus: 'none',
+  };
+}
+
+export function isStoredMedRuleCovered(med: {
+  rawName?: string;
+  genericName?: string;
+  activeIngredient?: string;
+  rxCui?: string;
+  ocrUncertain?: boolean;
+  sourceRef?: string;
+  interactionRuleCovered?: boolean;
+  ingredientsIdentified?: boolean;
+  ingredientCoverageStatus?: 'full' | 'partial' | 'none';
+}): boolean {
+  return getStoredMedIngredientCoverage(med).interactionRuleCovered;
+}
+
+function titleCaseIngredient(name: string): string {
+  return name
+    .trim()
+    .split(/\s+/)
+    .map((word) =>
+      word
+        .split('-')
+        .map((part) => (part ? part.charAt(0).toUpperCase() + part.slice(1).toLowerCase() : ''))
+        .join('-'),
+    )
+    .join(' ');
 }
 
 function extractComboIngredients(rawName: string, curated: CuratedDrug | null): string[] {
-  const lower = rawName.toLowerCase();
+  const cleaned = cleanDrugName(rawName);
   for (const [comboName, ingredients] of Object.entries(COMBINATION_INGREDIENTS)) {
-    if (lower.includes(comboName)) {
+    if (hasExactOrBoundaryToken(cleaned, comboName)) {
       return ingredients;
     }
   }
   if (curated) return curated.activeIngredients;
-  return [cleanDrugName(rawName) || rawName.toLowerCase()];
+  return [];
 }
 
-export async function lookupRxNorm(name: string): Promise<{ rxCui: string; name: string } | null> {
+interface RxNormLookupResult {
+  rxCui: string;
+  name: string;
+  score: number;
+  similarity: number;
+  accepted: boolean;
+  reason: string;
+}
+
+export async function lookupRxNorm(name: string): Promise<RxNormLookupResult | null> {
   const cleaned = cleanDrugName(name);
-  if (!cleaned || cleaned.length < 3) return null;
+  if (!cleaned || cleaned.length < 4) return null;
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
-    const url = `https://rxnav.nlm.nih.gov/REST/approximateTerm.json?term=${encodeURIComponent(cleaned)}&maxEntries=1`;
+    const url = `https://rxnav.nlm.nih.gov/REST/approximateTerm.json?term=${encodeURIComponent(cleaned)}&maxEntries=4`;
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timer);
     if (!res.ok) return null;
-    const data = await res.json() as {
-      approximateGroup?: { candidate?: Array<{ rxcui?: string; name?: string; score?: string }> };
+    const data = (await res.json()) as {
+      approximateGroup?: {
+        candidate?: Array<{ rxcui?: string; name?: string; score?: string; rank?: string }>;
+      };
     };
-    const cand = data.approximateGroup?.candidate?.[0];
-    if (cand?.rxcui) {
-      return { rxCui: cand.rxcui, name: cand.name ?? cleaned };
+    const namedCandidates = (data.approximateGroup?.candidate || []).filter(
+      (c): c is { rxcui: string; name: string; score?: string; rank?: string } =>
+        Boolean(c?.rxcui && c?.name),
+    );
+    if (namedCandidates.length === 0) return null;
+
+    // Group best candidate per distinct RxCUI to detect ambiguous ties
+    const bestByRxCui = new Map<string, { rxCui: string; name: string; score: number }>();
+    for (const c of namedCandidates) {
+      const score = Number(c.score);
+      if (!Number.isFinite(score)) continue;
+      const prev = bestByRxCui.get(c.rxcui);
+      if (!prev || score > prev.score) {
+        bestByRxCui.set(c.rxcui, { rxCui: c.rxcui, name: c.name, score });
+      }
     }
+
+    const ranked = Array.from(bestByRxCui.values()).sort((a, b) => b.score - a.score);
+    if (ranked.length === 0) return null;
+
+    const top = ranked[0];
+    const second = ranked[1];
+    const normInput = cleaned;
+    const normTop = cleanDrugName(top.name);
+    const similarity = levenshteinSimilarity(normInput, normTop);
+    const inputWordCount = normInput.split(/\s+/).filter(Boolean).length;
+    const candWordCount = normTop.split(/\s+/).filter(Boolean).length;
+
+    const isExactMatch = normInput === normTop;
+    const isTiedAmbiguous =
+      Boolean(second) &&
+      Math.abs(top.score - second.score) < 0.05 &&
+      !isExactMatch;
+    const isStrictNearMatch =
+      !isTiedAmbiguous &&
+      top.score >= 10 &&
+      inputWordCount === candWordCount &&
+      normInput.length >= 4 &&
+      normInput.slice(0, 3) === normTop.slice(0, 3) &&
+      similarity >= 0.88;
+
+    const accepted = !isTiedAmbiguous && top.score >= 10 && (isExactMatch || isStrictNearMatch);
+
+    let reason = '';
+    if (accepted) {
+      reason = isExactMatch
+        ? `Exact normalized name match in RxNorm (RxCUI ${top.rxCui}, score ${top.score.toFixed(1)}).`
+        : `High-confidence RxNorm match (RxCUI ${top.rxCui}, score ${top.score.toFixed(1)}, similarity ${(similarity * 100).toFixed(0)}%).`;
+    } else if (isTiedAmbiguous) {
+      reason = `Ambiguous RxNorm lookup: multiple distinct drugs tied near "${top.name}" (score ${top.score.toFixed(1)}). Kept uncertain for manual verification.`;
+    } else if (inputWordCount !== candWordCount) {
+      reason = `Partial multi-word mismatch against RxNorm candidate "${top.name}" (similarity ${(similarity * 100).toFixed(0)}%). Kept uncertain — verify exact medicine name manually.`;
+    } else {
+      reason = `Low confidence RxNorm match against "${top.name}" (score ${top.score.toFixed(1)}, similarity ${(similarity * 100).toFixed(0)}%). Kept uncertain for manual verification.`;
+    }
+
+    return {
+      rxCui: top.rxCui,
+      name: top.name,
+      score: top.score,
+      similarity,
+      accepted,
+      reason,
+    };
+  } catch {
     return null;
+  }
+}
+
+export interface RxNormIngredient {
+  rxCui: string;
+  name: string;
+}
+
+/**
+ * Retrieves verified active ingredients (tty=IN) for a confirmed RxCUI from NLM RxNorm.
+ * Returns null if the lookup fails; never fabricates or guesses ingredients.
+ */
+export async function fetchRxNormActiveIngredients(
+  rxCui: string,
+): Promise<RxNormIngredient[] | null> {
+  const trimmed = rxCui.trim();
+  if (!trimmed) return null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const url = `https://rxnav.nlm.nih.gov/REST/rxcui/${encodeURIComponent(trimmed)}/related.json?tty=IN`;
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      relatedGroup?: {
+        conceptGroup?: Array<{
+          tty?: string;
+          conceptProperties?: Array<{ rxcui?: string; name?: string }>;
+        }>;
+      };
+    };
+    const seen = new Map<string, RxNormIngredient>();
+    for (const group of data.relatedGroup?.conceptGroup || []) {
+      if (group.tty !== 'IN') continue;
+      for (const prop of group.conceptProperties || []) {
+        if (prop?.rxcui && prop?.name && !seen.has(prop.rxcui)) {
+          seen.set(prop.rxcui, { rxCui: prop.rxcui, name: prop.name.trim() });
+        }
+      }
+    }
+    return Array.from(seen.values());
   } catch {
     return null;
   }
@@ -533,7 +980,7 @@ export async function fetchOpenFdaLabel(drugName: string): Promise<{
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timer);
     if (!res.ok) return null;
-    const data = await res.json() as {
+    const data = (await res.json()) as {
       results?: Array<{
         indications_and_usage?: string[];
         warnings?: string[];
@@ -564,26 +1011,193 @@ export async function fetchOpenFdaLabel(drugName: string): Promise<{
 
 export async function normalizeMedication(rawName: string): Promise<NormalizedDrugResult> {
   const curated = findCuratedDrug(rawName);
-  const ingredients = extractComboIngredients(rawName, curated);
-
   if (curated) {
+    const ingredients = extractComboIngredients(rawName, curated);
+    const displayIng = ingredients.map((i) => titleCaseIngredient(i)).join(' + ');
+    const ingCov = evaluateIngredientsCoverage(ingredients);
+    const coveredDisplay = ingCov.coveredIngredients.map((i) => titleCaseIngredient(i)).join(', ');
+    const uncoveredDisplay = ingCov.uncoveredIngredients
+      .map((i) => titleCaseIngredient(i))
+      .join(', ');
+
+    if (ingCov.allCovered) {
+      return {
+        rawName,
+        normalizedName: curated.genericName,
+        genericName: curated.genericName,
+        brandName:
+          curated.commonBrands.find((b) => rawName.toLowerCase().includes(b.toLowerCase())) ||
+          rawName,
+        activeIngredients: ingredients,
+        activeIngredientDisplay: displayIng,
+        rxCui: curated.rxCui,
+        sourceRef: curated.sourceRef,
+        sourceUrl: curated.sourceUrl,
+        matchConfidence: 'confirmed',
+        productIdentified: true,
+        ingredientsIdentified: true,
+        interactionRuleCovered: true,
+        ingredientCoverageStatus: 'full',
+        coveredIngredients: ingCov.coveredIngredients,
+        uncoveredIngredients: [],
+        matchReason: `Matched curated drug registry (${displayIng}; RxCUI ${curated.rxCui}) covered by the ${INTERACTION_RULES.length}-rule interaction engine.`,
+      };
+    }
+
     return {
       rawName,
       normalizedName: curated.genericName,
       genericName: curated.genericName,
-      brandName: curated.commonBrands.find((b) => rawName.toLowerCase().includes(b.toLowerCase())) || rawName,
+      brandName:
+        curated.commonBrands.find((b) => rawName.toLowerCase().includes(b.toLowerCase())) ||
+        rawName,
       activeIngredients: ingredients,
-      activeIngredientDisplay: ingredients.map((i) => i.charAt(0).toUpperCase() + i.slice(1)).join(' + '),
+      activeIngredientDisplay: displayIng,
       rxCui: curated.rxCui,
-      sourceRef: curated.sourceRef,
+      sourceRef: `Partial Curated Coverage (${curated.sourceRef})`,
       sourceUrl: curated.sourceUrl,
       matchConfidence: 'confirmed',
+      productIdentified: true,
+      ingredientsIdentified: true,
+      interactionRuleCovered: false,
+      ingredientCoverageStatus: ingCov.status,
+      coveredIngredients: ingCov.coveredIngredients,
+      uncoveredIngredients: ingCov.uncoveredIngredients,
+      matchReason: `Product identified with verified combination ingredients (${displayIng}; primary RxCUI ${curated.rxCui}). Partially covered: ${coveredDisplay} included in duplicate/interaction rule checks, but ${uncoveredDisplay} ${
+        ingCov.uncoveredIngredients.length === 1 ? 'is' : 'are'
+      } outside the ${CURATED_DRUGS.length}-drug / ${INTERACTION_RULES.length}-rule curated interaction engine.`,
     };
   }
 
-  // Fallback to live RxNorm lookup when drug is not in curated core dataset
+  // Fallback to live RxNorm lookup strictly after high-confidence / unambiguous acceptance
   const liveRx = await lookupRxNorm(rawName);
-  if (liveRx) {
+  if (liveRx?.accepted) {
+    // 1. Check whether the confirmed RxCUI directly belongs to the curated drug registry
+    //    (fixes valid minor misspellings such as "omeprazol" -> RxCUI 7646 Omeprazole).
+    const curatedByRxCui = findCuratedDrugByRxCui(liveRx.rxCui);
+    if (curatedByRxCui) {
+      return {
+        rawName,
+        normalizedName: curatedByRxCui.genericName,
+        genericName: curatedByRxCui.genericName,
+        brandName: rawName,
+        activeIngredients: curatedByRxCui.activeIngredients,
+        activeIngredientDisplay: curatedByRxCui.activeIngredients
+          .map((i) => titleCaseIngredient(i))
+          .join(' + '),
+        rxCui: curatedByRxCui.rxCui,
+        sourceRef: curatedByRxCui.sourceRef,
+        sourceUrl: curatedByRxCui.sourceUrl,
+        matchConfidence: 'confirmed',
+        productIdentified: true,
+        ingredientsIdentified: true,
+        interactionRuleCovered: true,
+        ingredientCoverageStatus: 'full',
+        coveredIngredients: curatedByRxCui.activeIngredients,
+        uncoveredIngredients: [],
+        matchReason: `${liveRx.reason} Resolved via RxCUI ${curatedByRxCui.rxCui} to curated registry drug ${curatedByRxCui.genericName} (covered by the ${INTERACTION_RULES.length}-rule interaction engine).`,
+      };
+    }
+
+    // 2. Attempt verified active-ingredient expansion (tty=IN) from NLM RxNorm for brands & combos.
+    //    Never invent ingredients; only expand when 1 to 6 verified IN entries are returned.
+    const verifiedIngredients = await fetchRxNormActiveIngredients(liveRx.rxCui);
+    if (verifiedIngredients && verifiedIngredients.length === 1) {
+      const onlyIng = verifiedIngredients[0];
+      const curatedSingle = findCuratedDrugByRxCui(onlyIng.rxCui);
+      if (curatedSingle) {
+        return {
+          rawName,
+          normalizedName: curatedSingle.genericName,
+          genericName: curatedSingle.genericName,
+          brandName: rawName,
+          activeIngredients: curatedSingle.activeIngredients,
+          activeIngredientDisplay: curatedSingle.activeIngredients
+            .map((i) => titleCaseIngredient(i))
+            .join(' + '),
+          rxCui: curatedSingle.rxCui,
+          sourceRef: curatedSingle.sourceRef,
+          sourceUrl: curatedSingle.sourceUrl,
+          matchConfidence: 'confirmed',
+          productIdentified: true,
+          ingredientsIdentified: true,
+          interactionRuleCovered: true,
+          ingredientCoverageStatus: 'full',
+          coveredIngredients: curatedSingle.activeIngredients,
+          uncoveredIngredients: [],
+          matchReason: `${liveRx.reason} Verified active ingredient via RxNorm (RxCUI ${curatedSingle.rxCui}: ${curatedSingle.genericName}), covered by the ${INTERACTION_RULES.length}-rule interaction engine.`,
+        };
+      }
+
+      const displayIng = titleCaseIngredient(onlyIng.name);
+      return {
+        rawName,
+        normalizedName: liveRx.name,
+        genericName: displayIng,
+        brandName: rawName,
+        activeIngredients: [onlyIng.name.toLowerCase()],
+        activeIngredientDisplay: displayIng,
+        rxCui: liveRx.rxCui,
+        sourceRef: 'RxNorm Public API (NLM)',
+        sourceUrl: `https://dailymed.nlm.nih.gov/dailymed/search.cfm?query=${encodeURIComponent(onlyIng.name)}`,
+        matchConfidence: 'confirmed',
+        productIdentified: true,
+        ingredientsIdentified: true,
+        interactionRuleCovered: false,
+        ingredientCoverageStatus: 'none',
+        coveredIngredients: [],
+        uncoveredIngredients: [onlyIng.name.toLowerCase()],
+        matchReason: `${liveRx.reason} Verified active ingredient via RxNorm: ${displayIng} (RxCUI ${onlyIng.rxCui}). Not covered by the ${CURATED_DRUGS.length}-drug / ${INTERACTION_RULES.length}-rule curated interaction engine.`,
+      };
+    }
+
+    if (verifiedIngredients && verifiedIngredients.length >= 2 && verifiedIngredients.length <= 6) {
+      const ingredientNames = verifiedIngredients.map((i) => titleCaseIngredient(i.name));
+      const displayIng = ingredientNames.join(' + ');
+      const coveredIngs = verifiedIngredients.filter((i) => Boolean(findCuratedDrugByRxCui(i.rxCui)));
+      const uncoveredIngs = verifiedIngredients.filter((i) => !findCuratedDrugByRxCui(i.rxCui));
+      const allCovered = uncoveredIngs.length === 0;
+      const uncoveredNames = uncoveredIngs.map((i) => titleCaseIngredient(i.name)).join(', ');
+      const coveredNames = coveredIngs.map((i) => titleCaseIngredient(i.name)).join(', ');
+
+      return {
+        rawName,
+        normalizedName: liveRx.name,
+        genericName: liveRx.name,
+        brandName: rawName,
+        activeIngredients: verifiedIngredients.map((i) => i.name.toLowerCase()),
+        activeIngredientDisplay: displayIng,
+        rxCui: liveRx.rxCui,
+        sourceRef: allCovered
+          ? 'RxNorm Public API (NLM) — Verified Curated Combination'
+          : 'RxNorm Public API (NLM)',
+        sourceUrl: `https://dailymed.nlm.nih.gov/dailymed/search.cfm?query=${encodeURIComponent(liveRx.name)}`,
+        matchConfidence: 'confirmed',
+        productIdentified: true,
+        ingredientsIdentified: true,
+        interactionRuleCovered: allCovered,
+        ingredientCoverageStatus: allCovered
+          ? 'full'
+          : coveredIngs.length > 0
+            ? 'partial'
+            : 'none',
+        coveredIngredients: coveredIngs.map((i) => i.name.toLowerCase()),
+        uncoveredIngredients: uncoveredIngs.map((i) => i.name.toLowerCase()),
+        matchReason: allCovered
+          ? `${liveRx.reason} Expanded verified active ingredients via RxNorm (${displayIng}); all ingredients are in the ${CURATED_DRUGS.length}-drug / ${INTERACTION_RULES.length}-rule curated interaction engine.`
+          : `${liveRx.reason} Expanded verified active ingredients via RxNorm (${displayIng}). ${
+              coveredIngs.length > 0
+                ? `Partially assessed: ${coveredNames} included in duplicate/rule checks, but ${uncoveredNames} ${uncoveredIngs.length === 1 ? 'is' : 'are'} outside the ${CURATED_DRUGS.length}-drug / ${INTERACTION_RULES.length}-rule curated interaction engine.`
+                : `Not covered by the ${CURATED_DRUGS.length}-drug / ${INTERACTION_RULES.length}-rule curated interaction engine (${uncoveredNames} unassessed).`
+            }`,
+      };
+    }
+
+    const expansionNote =
+      verifiedIngredients && verifiedIngredients.length > 6
+        ? 'Active-ingredient expansion was ambiguous (more than 6 linked RxNorm ingredients) and was not auto-expanded.'
+        : 'Verified active-ingredient expansion was unavailable from RxNorm.';
+
     return {
       rawName,
       normalizedName: liveRx.name,
@@ -595,6 +1209,13 @@ export async function normalizeMedication(rawName: string): Promise<NormalizedDr
       sourceRef: 'RxNorm Public API (NLM)',
       sourceUrl: `https://dailymed.nlm.nih.gov/dailymed/search.cfm?query=${encodeURIComponent(liveRx.name)}`,
       matchConfidence: 'confirmed',
+      productIdentified: true,
+      ingredientsIdentified: false,
+      interactionRuleCovered: false,
+      ingredientCoverageStatus: 'none',
+      coveredIngredients: [],
+      uncoveredIngredients: [],
+      matchReason: `${liveRx.reason} ${expansionNote} Not covered by the ${CURATED_DRUGS.length}-drug / ${INTERACTION_RULES.length}-rule curated interaction engine.`,
     };
   }
 
@@ -603,12 +1224,23 @@ export async function normalizeMedication(rawName: string): Promise<NormalizedDr
     normalizedName: rawName.trim(),
     genericName: '',
     brandName: rawName.trim(),
-    activeIngredients: [cleanDrugName(rawName) || rawName.toLowerCase()],
+    activeIngredients: [],
     activeIngredientDisplay: 'Unverified — confirm with pharmacist',
     rxCui: '',
-    sourceRef: 'No database match found',
+    sourceRef: liveRx
+      ? 'Uncertain RxNorm candidate (rejected)'
+      : 'No database match found',
     sourceUrl: '',
     matchConfidence: 'uncertain',
+    productIdentified: false,
+    ingredientsIdentified: false,
+    interactionRuleCovered: false,
+    ingredientCoverageStatus: 'none',
+    coveredIngredients: [],
+    uncoveredIngredients: [],
+    matchReason:
+      liveRx?.reason ||
+      'No exact or high-confidence match found in the curated registry or RxNorm. Manual verification required.',
   };
 }
 
@@ -631,6 +1263,11 @@ export interface MedForAnalysis {
   ocrUncertain?: boolean;
   uncertaintyNote?: string;
   rxCui?: string;
+  sourceRef?: string;
+  interactionRuleCovered?: boolean;
+  ingredientsIdentified?: boolean;
+  ingredientCoverageStatus?: 'full' | 'partial' | 'none';
+  matchReason?: string;
 }
 
 /**
@@ -640,17 +1277,31 @@ export interface MedForAnalysis {
 export function runDeterministicSafetyChecks(meds: MedForAnalysis[]): DeterministicFlagDraft[] {
   const flags: DeterministicFlagDraft[] = [];
 
-  // Map each medication to canonical active ingredient tokens
+  // Map each medication to canonical active ingredient tokens (only for verified matches!)
   const medIngredients = meds.map((med) => {
-    const combo = extractComboIngredients(med.rawName, findCuratedDrug(med.rawName || med.genericName));
-    const parsedFromField = med.activeIngredient
-      ? med.activeIngredient
-          .toLowerCase()
-          .split(/[+,/]/)
-          .map((s) => s.trim())
-          .filter((s) => s && !s.startsWith('unverified'))
-      : [];
+    const curatedMatch = med.rxCui
+      ? findCuratedDrugByRxCui(med.rxCui) ||
+        findCuratedDrug(med.genericName || med.rawName) ||
+        findCuratedDrug(med.rawName)
+      : null;
+    const cov = getStoredMedIngredientCoverage(med);
+    const isRuleCovered = cov.interactionRuleCovered;
+    const hasConfirmedId = Boolean(med.rxCui) && !med.ocrUncertain;
+
+    const combo =
+      hasConfirmedId && curatedMatch
+        ? extractComboIngredients(med.rawName, curatedMatch)
+        : [];
+    const parsedFromField =
+      hasConfirmedId && med.activeIngredient
+        ? med.activeIngredient
+            .toLowerCase()
+            .split(/[+,/]/)
+            .map((s) => s.trim())
+            .filter((s) => s && !s.startsWith('unverified'))
+        : [];
     const tokens = Array.from(new Set([...combo, ...parsedFromField].filter(Boolean)));
+
     return {
       label: med.rawName,
       generic: med.genericName || med.rawName,
@@ -658,10 +1309,14 @@ export function runDeterministicSafetyChecks(meds: MedForAnalysis[]): Determinis
       ocrUncertain: Boolean(med.ocrUncertain),
       uncertaintyNote: med.uncertaintyNote || '',
       rxCui: med.rxCui || '',
+      isRuleCovered,
+      ingredientCoverageStatus: cov.ingredientCoverageStatus,
+      sourceRef: med.sourceRef || '',
+      matchReason: med.matchReason || '',
     };
   });
 
-  // 1. Flag uncertain OCR entries explicitly (never silently assume unreadable names/doses)
+  // 1. Flag uncertain OCR entries, unmatched/rejected names, and partially/uncovered drugs lacking full rules
   for (const m of medIngredients) {
     if (m.ocrUncertain) {
       flags.push({
@@ -681,21 +1336,46 @@ export function runDeterministicSafetyChecks(meds: MedForAnalysis[]): Determinis
       flags.push({
         flagType: 'uncertain_ocr',
         severity: 'info',
-        title: `Unmatched medication name: ${m.label}`,
+        title: `Unverified or unmatched medication name: ${m.label}`,
         description:
-          'This entry did not match a structured RxNorm/DailyMed record. Verify spelling or ask a pharmacist to review active ingredients.',
+          m.matchReason ||
+          'This entry did not achieve a strict, high-confidence match in the curated registry or RxNorm. It was NOT screened for duplicates or interactions — verify spelling with a pharmacist.',
         involvedMeds: [m.label],
-        evidenceSummary: 'No confirmed reference record returned from structured database.',
-        sourceRef: 'RxNorm Lookup Verification',
+        evidenceSummary:
+          'No confirmed reference record returned under strict matching thresholds. Unavailable data is not a negative safety finding.',
+        sourceRef: m.sourceRef || 'RxNorm Lookup Verification',
         sourceUrl: '',
+        isConfirmedEvidence: false,
+      });
+    } else if (!m.isRuleCovered) {
+      const isPartialCombo = m.ingredientCoverageStatus === 'partial';
+      const detail = m.matchReason
+        ? `${m.matchReason}${/pharmacist/i.test(m.matchReason) ? '' : ' Consult a licensed pharmacist.'}`
+        : isPartialCombo
+          ? `One or more companion active ingredients in ${m.label} fall outside MediGuard AI's ${CURATED_RULE_SET_INFO.curatedDrugs}-drug / ${CURATED_RULE_SET_INFO.interactionRules}-rule curated interaction registry. Only curated ingredient(s) were checked — consult a licensed pharmacist for complete combination review.`
+          : `Identified by name/RxCUI (${m.rxCui}) via RxNorm, but outside MediGuard AI's ${CURATED_RULE_SET_INFO.curatedDrugs}-drug / ${CURATED_RULE_SET_INFO.interactionRules}-rule curated interaction registry. Drug-drug interactions for this medicine were NOT evaluated here — consult a licensed pharmacist.`;
+      flags.push({
+        flagType: 'uncertain_ocr',
+        severity: 'info',
+        title: isPartialCombo
+          ? `Partially assessed by curated interaction engine: ${m.label}`
+          : `Not assessed by curated interaction engine: ${m.label}`,
+        description: detail,
+        involvedMeds: [m.label],
+        evidenceSummary: isPartialCombo
+          ? 'Product and active ingredients identified; companion ingredient(s) lack curated interaction-rule coverage.'
+          : 'Medicine identification succeeded; full curated interaction-rule coverage is unavailable for one or more active ingredients.',
+        sourceRef: 'Curated Interaction Registry Coverage Notice',
+        sourceUrl: `https://dailymed.nlm.nih.gov/dailymed/search.cfm?query=${encodeURIComponent(m.generic)}`,
         isConfirmedEvidence: false,
       });
     }
   }
 
-  // 2. Duplicate active ingredient detection across distinct medication rows
+  // 2. Duplicate active ingredient detection across distinct verified medication rows
   const ingredientToMeds = new Map<string, Set<string>>();
   for (const m of medIngredients) {
+    if (!m.rxCui) continue;
     for (const token of m.tokens) {
       if (!ingredientToMeds.has(token)) {
         ingredientToMeds.set(token, new Set());
@@ -712,7 +1392,7 @@ export function runDeterministicSafetyChecks(meds: MedForAnalysis[]): Determinis
         flagType: 'duplicate_ingredient',
         severity: 'high',
         title: `Duplicate active ingredient detected: ${displayIng}`,
-        description: `More than one medication in this list contains ${displayIng}. Taking them together may unintentionally exceed safe daily limits.`,
+        description: `More than one confirmed medication in this list contains ${displayIng}. Taking them together may unintentionally exceed safe daily limits.`,
         involvedMeds: involved,
         evidenceSummary: `Deterministic active-ingredient match across: ${involved.join(', ')}.`,
         sourceRef: 'Structured Active Ingredient Registry (RxNorm / DailyMed)',
@@ -722,15 +1402,18 @@ export function runDeterministicSafetyChecks(meds: MedForAnalysis[]): Determinis
     }
   }
 
-  // 3. Pairwise deterministic drug-drug interaction rules
+  // 3. Pairwise deterministic drug-drug interaction rules (verified & rule-covered pairs only)
   const triggeredRuleKeys = new Set<string>();
   for (let i = 0; i < medIngredients.length; i++) {
     for (let j = i + 1; j < medIngredients.length; j++) {
       const a = medIngredients[i];
       const b = medIngredients[j];
+      if (!a.rxCui || !b.rxCui) continue;
       for (const rule of INTERACTION_RULES) {
-        const matchDirect = a.tokens.includes(rule.ingredientA) && b.tokens.includes(rule.ingredientB);
-        const matchReverse = a.tokens.includes(rule.ingredientB) && b.tokens.includes(rule.ingredientA);
+        const matchDirect =
+          a.tokens.includes(rule.ingredientA) && b.tokens.includes(rule.ingredientB);
+        const matchReverse =
+          a.tokens.includes(rule.ingredientB) && b.tokens.includes(rule.ingredientA);
         if (matchDirect || matchReverse) {
           const ruleKey = `${rule.ingredientA}|${rule.ingredientB}`;
           if (!triggeredRuleKeys.has(ruleKey)) {
@@ -756,35 +1439,135 @@ export function runDeterministicSafetyChecks(meds: MedForAnalysis[]): Determinis
 }
 
 export function computeSafetyCoverage(
-  meds: Array<{ rawName: string; rxCui?: string; matchConfidence?: 'confirmed' | 'uncertain' }>,
+  meds: Array<{
+    rawName: string;
+    rxCui?: string;
+    matchConfidence?: 'confirmed' | 'uncertain';
+    interactionRuleCovered?: boolean;
+    ingredientsIdentified?: boolean;
+    ingredientCoverageStatus?: 'full' | 'partial' | 'none';
+  }>,
 ) {
   const totalChecked = meds.length;
-  const unverifiedMeds = meds
+  const unidentifiedMeds = meds
     .filter((m) => !m.rxCui || m.matchConfidence === 'uncertain')
     .map((m) => m.rawName);
-  const verifiedCount = totalChecked - unverifiedMeds.length;
-  const unverifiedCount = unverifiedMeds.length;
+  const identifiedCount = totalChecked - unidentifiedMeds.length;
+  const unidentifiedCount = unidentifiedMeds.length;
 
-  let status: 'complete_coverage' | 'partial_coverage' | 'no_verified_data' = 'complete_coverage';
-  let message =
-    'All entered medicines matched structured reference records. Note: absence of a flagged rule does not replace pharmacist verification for allergies, lab values, or unlisted products.';
+  const ingredientsUnidentifiedMeds = meds
+    .filter(
+      (m) =>
+        !m.rxCui ||
+        m.matchConfidence === 'uncertain' ||
+        m.ingredientsIdentified === false,
+    )
+    .map((m) => m.rawName);
+  const ingredientsIdentifiedCount = totalChecked - ingredientsUnidentifiedMeds.length;
+  const ingredientsUnidentifiedCount = ingredientsUnidentifiedMeds.length;
 
-  if (totalChecked === 0 || verifiedCount === 0) {
+  const partialRuleCoveredMeds = meds
+    .filter(
+      (m) =>
+        Boolean(m.rxCui) &&
+        m.matchConfidence !== 'uncertain' &&
+        !m.interactionRuleCovered &&
+        m.ingredientCoverageStatus === 'partial',
+    )
+    .map((m) => m.rawName);
+  const partialRuleCoveredCount = partialRuleCoveredMeds.length;
+
+  const ruleCoveredMeds = meds.filter(
+    (m) =>
+      Boolean(m.rxCui) &&
+      m.matchConfidence !== 'uncertain' &&
+      Boolean(m.interactionRuleCovered),
+  );
+  const ruleUncoveredMeds = meds
+    .filter(
+      (m) =>
+        !m.rxCui || m.matchConfidence === 'uncertain' || !m.interactionRuleCovered,
+    )
+    .map((m) => m.rawName);
+  const ruleCoveredCount = ruleCoveredMeds.length;
+  const ruleUncoveredCount = ruleUncoveredMeds.length;
+
+  let identificationStatus: 'complete' | 'partial' | 'none' = 'complete';
+  if (totalChecked === 0 || identifiedCount === 0) {
+    identificationStatus = 'none';
+  } else if (unidentifiedCount > 0) {
+    identificationStatus = 'partial';
+  }
+
+  let ingredientIdentificationStatus: 'complete' | 'partial' | 'none' = 'complete';
+  if (totalChecked === 0 || ingredientsIdentifiedCount === 0) {
+    ingredientIdentificationStatus = 'none';
+  } else if (ingredientsUnidentifiedCount > 0) {
+    ingredientIdentificationStatus = 'partial';
+  }
+
+  let interactionCoverageStatus: 'complete_rules' | 'partial_rules' | 'no_rules' = 'complete_rules';
+  if (totalChecked === 0 || (ruleCoveredCount === 0 && partialRuleCoveredCount === 0)) {
+    interactionCoverageStatus = 'no_rules';
+  } else if (ruleUncoveredCount > 0) {
+    interactionCoverageStatus = 'partial_rules';
+  }
+
+  let status:
+    | 'complete_coverage'
+    | 'limited_interaction_coverage'
+    | 'partial_coverage'
+    | 'no_verified_data' = 'complete_coverage';
+  let message = `All ${totalChecked} medicine(s) and their active ingredients matched curated reference records (${CURATED_RULE_SET_INFO.curatedDrugs} core drugs / ${CURATED_RULE_SET_INFO.interactionRules} curated rules). Absence of a flagged rule does NOT mean a medicine is safe—allergies, dosages, lab values, and unlisted products must still be verified with a licensed pharmacist.`;
+  let interactionMessage = `All verified active ingredients across ${totalChecked} medicine(s) are included in the curated ${CURATED_RULE_SET_INFO.curatedDrugs}-drug / ${CURATED_RULE_SET_INFO.interactionRules}-rule interaction registry. Unlisted interactions are not ruled out.`;
+
+  if (totalChecked === 0 || identifiedCount === 0) {
     status = 'no_verified_data';
     message =
-      'No verified database records matched the entered medicines. This is NOT a negative safety finding—interaction data is unavailable here and must be checked with a licensed pharmacist.';
-  } else if (unverifiedCount > 0) {
+      'No entered medicines achieved a high-confidence reference match. This is NOT a negative safety finding—identification and interaction data are unavailable here and must be checked with a licensed pharmacist.';
+    interactionMessage =
+      'Zero medicines were assessed by the curated interaction engine. No interaction safety conclusion can be drawn.';
+  } else if (unidentifiedCount > 0) {
     status = 'partial_coverage';
-    message = `Coverage is incomplete: ${unverifiedCount} item(s) (${unverifiedMeds.join(', ')}) did not match a structured database record. Unmatched medicines could NOT be screened for interactions.`;
+    message = `Identification is incomplete: ${unidentifiedCount} item(s) (${unidentifiedMeds.join(', ')}) did not match strictly and were NOT screened. Verify manually with a pharmacist.`;
+    interactionMessage =
+      ruleCoveredCount === 0 && partialRuleCoveredCount === 0
+        ? `0 of ${totalChecked} medicine(s) are covered by the curated ${CURATED_RULE_SET_INFO.interactionRules}-rule interaction engine. No interaction screening could be performed.`
+        : `${ruleCoveredCount} of ${totalChecked} medicine(s) are fully covered${
+            partialRuleCoveredCount > 0 ? ` and ${partialRuleCoveredCount} partially covered (${partialRuleCoveredMeds.join(', ')})` : ''
+          } by the curated ${CURATED_RULE_SET_INFO.interactionRules}-rule interaction engine. Incomplete/unassessed: ${ruleUncoveredMeds.join(', ')}.`;
+  } else if (ruleUncoveredCount > 0) {
+    status = 'limited_interaction_coverage';
+    message = `All ${totalChecked} product(s) were identified by name (${ingredientsIdentifiedCount} of ${totalChecked} with all active ingredients verified), BUT ${ruleUncoveredCount} item(s) (${ruleUncoveredMeds.join(', ')}) are NOT fully covered by MediGuard AI's ${CURATED_RULE_SET_INFO.curatedDrugs}-drug / ${CURATED_RULE_SET_INFO.interactionRules}-rule curated interaction engine.`;
+    interactionMessage =
+      partialRuleCoveredCount > 0
+        ? `Interaction screening is partial: ${partialRuleCoveredMeds.join(', ')} contain companion active ingredient(s) outside the curated registry (only curated ingredients were screened). ${ruleCoveredCount} of ${totalChecked} medicine(s) have full curated rule coverage. Consult a licensed pharmacist.`
+        : `Interaction screening is incomplete: ${ruleUncoveredMeds.join(', ')} could NOT be fully checked for drug-drug interactions here. Do NOT assume these combinations are safe—consult a licensed pharmacist.`;
   }
 
   return {
     totalChecked,
-    verifiedCount,
-    unverifiedCount,
-    unverifiedMeds,
+    verifiedCount: identifiedCount,
+    unverifiedCount: unidentifiedCount,
+    unverifiedMeds: unidentifiedMeds,
+    identifiedCount,
+    unidentifiedCount,
+    unidentifiedMeds,
+    identificationStatus,
+    ingredientsIdentifiedCount,
+    ingredientsUnidentifiedCount,
+    ingredientsUnidentifiedMeds,
+    ingredientIdentificationStatus,
+    partialRuleCoveredCount,
+    partialRuleCoveredMeds,
+    ruleCoveredCount,
+    ruleUncoveredCount,
+    ruleUncoveredMeds,
+    interactionCoverageStatus,
+    ruleSetSize: { ...CURATED_RULE_SET_INFO },
     status,
     message,
+    interactionMessage,
   };
 }
 

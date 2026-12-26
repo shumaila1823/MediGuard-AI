@@ -34,7 +34,7 @@ const ARCH_LAYERS = [
   {
     step: '04',
     title: 'Deterministic Safety Engine',
-    detail: 'RxNorm nomenclature, DailyMed/openFDA label retrieval, duplicate active-ingredient rules, and interaction severity checks.',
+    detail: 'RxNorm name lookup, DailyMed/openFDA label retrieval, duplicate active-ingredient rules, and a curated 18-drug / 15-rule interaction engine.',
   },
   {
     step: '05',
@@ -75,7 +75,7 @@ const ROADMAP = [
 
 const API_ENDPOINTS = [
   { method: 'GET', path: '/api/reference/drugs', desc: 'Public curated pharmacology catalog' },
-  { method: 'POST', path: '/api/reference/check-interactions', desc: 'Deterministic duplicate & interaction screening' },
+  { method: 'POST', path: '/api/reference/check-interactions', desc: 'Deterministic screening (18 core drugs / 15 rules + RxNorm name lookup)' },
   { method: 'POST', path: '/api/prescriptions/scan', desc: 'Authenticated OCR extraction with uncertainty flags' },
   { method: 'POST', path: '/api/prescriptions', desc: 'Save confirmed medicines & persist safety flags' },
   { method: 'PATCH', path: '/api/medications/:id', desc: 'Manual edit & automatic safety re-evaluation' },
@@ -239,7 +239,7 @@ export const AboutDeckView: React.FC<AboutDeckViewProps> = ({ onNavigate }) => {
                 </tr>
                 <tr>
                   <td className="py-3 pr-4 font-semibold text-[#0B1221]">Clinics &amp; Doctors</td>
-                  <td className="py-3 px-3">Clinician review queue &amp; audit trail</td>
+                  <td className="py-3 px-3">Clinician review queue &amp; latest review status/notes</td>
                   <td className="py-3 pl-3">Monthly SaaS per seat</td>
                 </tr>
                 <tr>
